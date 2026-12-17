@@ -261,10 +261,11 @@ function startComputer() {
     c.on('close', () => { status('Phone disconnected'); conn = null; render(); });
   });
 
-  const add = v => { block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
+  let awayCopied = false; // a part was copied while you're in another program, waiting for your paste
+  const add = v => { awayCopied = false; block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
   // why: 'pasted' (you left to paste, or dragged it out) or 'clear' (a button). The phone clears too.
   const clearBlock = (why = 'clear') => {
-    block = ''; inClip = false; last = ''; failNote = ''; draft = ''; clearTimeout(quietT); render();
+    block = ''; inClip = false; last = ''; failNote = ''; draft = ''; awayCopied = false; clearTimeout(quietT); render();
     if (conn && conn.open) conn.send({ t: 'cleared', why });
   };
   const active = () => pip && (pipArmed || pip.document.hasFocus()) ? pip : document.hasFocus() ? window : null;
@@ -312,7 +313,7 @@ function startComputer() {
         inClip = true; failNote = '';
         // Copied while you're in another program: you'll paste it where you are, so it counts as
         // pasted. The next words start fresh, and the next Ctrl+V adds just those.
-        if (!active()) { clearBlock('pasted'); pushReady(); return; }
+        if (!active()) { clearBlock('copied'); awayCopied = true; render(); pushReady(); return; } // the phone keeps its words
         if (me.kind === 'quick') toast('Copied — press ' + PK);
       }
       render(); pushReady();
@@ -406,7 +407,7 @@ function startComputer() {
   const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
   // What the floating window (and the phone) should say right now.
   function state() {
-    return failNote ? 'error' : draft ? 'listening' : block && inClip ? 'copied' :
+    return failNote ? 'error' : draft ? 'listening' : (block && inClip) || (!block && awayCopied) ? 'copied' :
       block && prepB && !prep ? 'final' : block && prep ? 'waiting' : block ? 'uncopied' :
       prep ? 'armed' : autoOK === false ? 'readyManual' : 'ready';
   }
@@ -568,6 +569,8 @@ function startPhone(code) {
   // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
   // so nothing you're saying is lost.
   function onCleared(why) {
+    // A part was copied while you're in another program: keep talking, your words stay here.
+    if (why === 'copied') { cstate = 'copiedAway'; renderReady(); return; }
     if (unsent().trim()) { clearLater = true; return; }
     clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
     toast(why === 'pasted' ? 'Pasted — ready for the next one' : why === 'new' ? 'Ready for the next one' : 'Cleared');
@@ -575,6 +578,7 @@ function startPhone(code) {
   // The computer's copy status, when there's something to say; otherwise whether it's ready.
   const COPY = {
     copied:   ['yes',  'Copied ✓ Paste it now.'],
+    copiedAway: ['yes', 'Copied ✓ Paste on the computer, or keep talking.'],
     final:    ['info', 'New words: everything copies again when you pause.'],
     uncopied: ['no',   'Not copied yet: click the floating window, or drag the words.'],
     armed:    ['yes',  'Computer ready: speak now, it copies itself.'],
