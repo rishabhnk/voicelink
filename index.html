@@ -2839,12 +2839,22 @@ function startPhone(code) {
   // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
   // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
   // so nothing you're saying is lost.
+  // Empty the box for good. The keyboard's voice typing can still be holding the words and put
+  // them back, so close the keyboard (ends its typing) and, for a moment, undo anything it puts back.
+  let hushUntil = 0;
+  function wipe() {
+    clearTimeout(pauseT); clearTimeout(draftT);
+    hushUntil = Date.now() + 1500;
+    msg.value = ''; sentUpTo = 0; clearLater = false;
+    msg.blur();
+    for (const ms of [50, 300, 800]) setTimeout(() => { if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; } }, ms);
+  }
   function onCleared(why) {
     // You clicked to copy on the computer: it took everything, words still arriving included,
     // so clear it all here, ready for the next dictation.
-    if (why === 'copied') {
-      clearTimeout(pauseT); clearTimeout(draftT); msg.value = ''; sentUpTo = 0; clearLater = false;
-      return toast('Copied on the computer — ready for the next one');
+    if (why === 'copied' || why === 'pasted') {
+      wipe();
+      return toast(why === 'copied' ? 'Copied on the computer — ready for the next one' : 'Pasted — ready for the next one');
     }
     if (unsent().trim()) { clearLater = true; return; }
     clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
@@ -2869,12 +2879,13 @@ function startPhone(code) {
     if (clearLater) { clearLater = false; msg.value = ''; sentUpTo = 0; }
   }
   msg.addEventListener('input', () => {
+    if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } // the keyboard putting old words back
     if (msg.value.length < sentUpTo) sentUpTo = msg.value.length;
     clearTimeout(draftT); draftT = setTimeout(() => send({ t: 'draft', v: unsent().trim() }), 120);
     clearTimeout(pauseT); pauseT = setTimeout(autoSend, PAUSE);
   });
   // Keyboard closed: dictation is over, so send what's left and start fresh.
-  msg.addEventListener('blur', () => { clearTimeout(pauseT); autoSend(); msg.value = ''; sentUpTo = 0; });
+  msg.addEventListener('blur', () => { clearTimeout(pauseT); if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } autoSend(); msg.value = ''; sentUpTo = 0; });
   // How the computer's floating window looks, picked here so the computer needs no controls.
   let pview = 'mini';
   try { pview = localStorage.getItem('voicelink-pview') || 'mini'; } catch {}
