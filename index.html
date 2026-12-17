@@ -309,6 +309,8 @@ function startComputer() {
         if (me.kind === 'quick') toast('Copied — press ' + PK);
         else if (!active()) { clearBlock('pasted'); return; } // you've left to paste it
       }
+      // Line up another copy for words you add next (refused in some browsers; then a click copies).
+      if (!prep && !prepB && pip && block) prepB = startWrite('final');
       render(); pushReady();
     }).catch(() => {
       if (prep === me) {
@@ -351,10 +353,16 @@ function startComputer() {
     }
     prepareCopy(); render();
   }
+  // Copy the words with whichever prepared copy is left: the first one, or the one lined up after it.
+  function settleNext() {
+    if (prep) return settlePrep();
+    if (!prepB || !block || inClip) return;
+    const me = prepB; prepB = null; me.kind = 'quick'; fill(me);
+  }
   function onWords(v) {
     add(v); last = v; draft = '';
     // With a prepared copy, wait until you've been quiet a moment so the whole thing is copied.
-    if (prep) { render(); clearTimeout(quietT); quietT = setTimeout(settlePrep, 400); } // the phone already waited for quiet
+    if (prep || prepB) { render(); clearTimeout(quietT); quietT = setTimeout(settleNext, 400); } // the phone already waited for quiet
     else autoCopy();
   }
   async function copyNow(win) {
@@ -392,7 +400,7 @@ function startComputer() {
     error:       [() => failNote, () => 'Copy blocked — press Ctrl+C', 'warn', 'Click to copy'],
     listening:   [() => 'Listening…', () => 'Listening…', 'live', 'Listening…'],
     copied:      [() => 'Copied ✓ — press ' + PK + ', or drag the text into your box', () => 'Copied ✓ — ' + PK + ' or drag', '', 'Copied ✓'],
-    final:       [() => 'New words are copied when you click into your box', () => 'New words copy when you leave', 'live', 'Copied ✓ +'],
+    final:       [() => 'New words — copies everything again when you stop talking', () => 'Copies again when you stop', 'live', 'Got it…'],
     waiting:     [() => 'Got it — copies itself when you stop talking', () => 'Copies when you stop talking', 'live', 'Got it…'],
     uncopied:    [() => 'Drag the text into your box, or click to copy', () => 'Drag it, or click to copy', 'warn', 'Click to copy'],
     armed:       [() => 'Ready — speak now, it will copy itself', () => 'Ready — speak now', 'live', 'Speak now'],
@@ -547,7 +555,7 @@ function startPhone(code) {
   // The computer's copy status, when there's something to say; otherwise whether it's ready.
   const COPY = {
     copied:   ['yes',  'Copied ✓ Paste it now.'],
-    final:    ['info', 'New words: they copy when you click into your box.'],
+    final:    ['info', 'New words: everything copies again when you pause.'],
     uncopied: ['no',   'Not copied yet: click the floating window, or drag the words.'],
     armed:    ['yes',  'Computer ready: speak now, it copies itself.'],
   };
