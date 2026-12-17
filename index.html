@@ -172,7 +172,7 @@ textarea::placeholder{color:var(--mute)}
         <h2>Floating window</h2>
         <p>A small button that stays on top of every program. Speak on your phone, then click it: your words copy and your phone clears. Paste with <span class="pk">Ctrl+V</span> or right-click › Paste. You can also drag it into a box. Change how it looks from your phone.</p>
       </div>
-      <button id="pop">Open floating window</button>
+      <button id="pop">Click anywhere to open the floating window</button>
     </div>
     <div id="draft"></div>
     <textarea id="out" placeholder="Your words will appear here."></textarea>
@@ -2608,21 +2608,50 @@ function startComputer() {
   peer = new Peer(PREFIX + code, { config: ICE });
   peer.on('open', () => status('Waiting for phone'));
   peer.on('error', e => status('Error: ' + e.type));
-  peer.on('disconnected', () => peer.reconnect());
+  // If this computer's own link to the connection service drops, keep trying to get it back,
+  // so the phone can always find it again.
+  let rejoinT;
+  const rejoin = () => { clearTimeout(rejoinT); rejoinT = setTimeout(() => {
+    if (peer.destroyed) return;
+    if (peer.disconnected) { try { peer.reconnect(); } catch {} rejoin(); }
+  }, 3000); };
+  peer.on('disconnected', () => { try { peer.reconnect(); } catch {} rejoin(); });
+  peer.on('error', e => { if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') rejoin(); });
+
+  // lastPing: when the phone last said hello. The phone reconnects after you switch apps on it;
+  // the same phone (same id) always gets back in, and another phone only if this one is gone.
+  let lastPing = 0;
+  // ?debug: test hooks (mute stops answering the phone's hello, like a link that died silently).
+  if (/[?&]debug/.test(location.search)) window.__vl = { mute: false };
+  const phoneHere = () => conn && conn.open && Date.now() - lastPing < 15000;
   peer.on('connection', c => {
-    if (conn && conn.open) { c.on('open', () => { c.send({ t: 'busy' }); setTimeout(() => c.close(), 300); }); return; }
-    conn = c;
-    c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastState = null; pushState(); });
+    const same = conn && conn.metadata && c.metadata && conn.metadata.id === c.metadata.id;
+    if (phoneHere() && !same) { c.on('open', () => { c.send({ t: 'busy' }); setTimeout(() => c.close(), 300); }); return; }
+    const old = conn; conn = c;
+    if (old && old !== c) try { old.close(); } catch {}
+    c.on('open', () => {
+      if (conn !== c) return;
+      lastPing = Date.now();
+      status('Phone connected', true); show('recvView');
+      toast(old ? 'Phone reconnected' : pip ? 'Phone connected' : 'Phone connected — click anywhere to open the floating window'); lastState = null; pushState();
+    });
     c.on('data', d => {
+      if (conn !== c) return;
+      lastPing = Date.now();
+      if (d.t === 'ping') { if (window.__vl && __vl.mute) return; c.send({ t: 'pong' }); if (!$('stxt').textContent.startsWith('Phone connected')) { status('Phone connected', true); renderPip(); } return; }
       if (d.t === 'draft') { draft = d.v || ''; if (draft) failNote = ''; }
       if (d.t === 'send') onWords(d.v);
       if (d.t === 'clear') { clearBlock('clear'); toast('Cleared from phone'); }
       if (d.t === 'view' && SIZE[d.v] && d.v !== view) setView(d.v);
       render();
     });
-    // The phone left (or started a new session): show the code again so a phone can connect.
-    c.on('close', () => { status('Waiting for phone'); conn = null; draft = ''; render(); show('pairView'); toast('Phone disconnected'); });
+    // The phone went away (you switched apps, or its connection dropped). It reconnects by itself
+    // when you come back to it, so keep everything as it is.
+    c.on('close', () => { if (conn !== c) return; draft = ''; away(); });
   });
+  const away = () => { status('Phone away — open VoiceLink on your phone (code ' + code + ')'); render(); };
+  // The phone stopped saying hello without closing: it's away too.
+  setInterval(() => { if (conn && conn.open && Date.now() - lastPing > 15000 && $('stxt').textContent.startsWith('Phone connected')) away(); }, 3000);
 
   const all = () => (block + (draft ? (block ? ' ' : '') + draft : '')).trim();
   const dragText = () => all() || copied;
@@ -2752,11 +2781,17 @@ function startComputer() {
       h.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none' && all()) { copied = all(); clearBlock('pasted'); } });
     }
     pip.addEventListener('resize', () => view === 'line' && renderPip());
-    pip.addEventListener('pagehide', () => { pip = null; $('pop').textContent = 'Open floating window'; });
+    pip.addEventListener('pagehide', () => { pip = null; $('pop').textContent = 'Click anywhere to open the floating window'; });
     $('pop').textContent = 'Floating window is open';
     setView(view);
   };
 
+  // Browsers only open the floating window from a click, so any click on this page opens it
+  // (except on its own buttons and text box).
+  document.addEventListener('click', e => {
+    if (pip || $('recvView').hidden || e.target.closest('button,textarea,input,a,select')) return;
+    $('pop').onclick();
+  });
   $('copy').onclick = () => copyNow(window);
   $('clear').onclick = () => clearBlock('clear');
   // New session: a fresh code. The phone is told, so it goes back to its connect screen.
@@ -2810,23 +2845,75 @@ function startPhone(code) {
     return;
   }
   show('phone'); status('Connecting…');
-  const peer = new Peer({ config: ICE });
-  let conn, draftT, pauseT;
-  const connect = () => {
-    conn = peer.connect(PREFIX + code, { reliable: true });
+  // Stay connected until you end the session. Phones cut a page's connection soon after you switch
+  // apps, so when you come back (or the connection drops) this quietly reconnects to the same
+  // computer. phoneId lets the computer know it's the same phone coming back.
+  let phoneId = '';
+  try { phoneId = localStorage.getItem('voicelink-phone') || ''; } catch {}
+  if (!phoneId) { phoneId = Math.random().toString(36).slice(2, 12); try { localStorage.setItem('voicelink-phone', phoneId); } catch {} }
+  let peer = null, conn, draftT, pauseT, first = true, ending = false, busy = false, lastPong = 0, retryT, blockedT, linkAt = 0;
+  const trying = () => status(first ? 'Connecting…' : 'Reconnecting…');
+  function link() {
+    clearTimeout(retryT); clearTimeout(blockedT);
+    try { if (conn) conn.close(); } catch {}
+    try { if (peer) peer.destroy(); } catch {}
+    conn = null; lastPong = linkAt = Date.now();
+    const me = peer = new Peer({ config: ICE });
+    me.on('open', () => { if (peer === me) connect(me); });
+    me.on('error', e => {
+      if (peer !== me || ending) return;
+      if (e.type === 'peer-unavailable' && first) return status('Code not found — check the computer');
+      trying(); retry();
+    });
+    me.on('disconnected', () => { if (peer === me && !open() && !ending) retry(); });
+  }
+  // Try again shortly, but only while you're looking at the page (a hidden page can't connect anyway).
+  const retry = (ms = 3000) => { clearTimeout(retryT); retryT = setTimeout(() => { if (!document.hidden && !open() && !ending && !busy) link(); }, ms); };
+  function connect(me) {
+    const c = conn = me.connect(PREFIX + code, { reliable: true, metadata: { id: phoneId } });
     // Found the computer but no link after 15 s: the network is blocking it. Say so instead of hanging.
-    setTimeout(() => { if (!conn.open) status('Network is blocking the connection — tap New session to retry'); }, 15000);
-    conn.on('open', () => { status('Connected', true); send({ t: 'view', v: pview }); $('msg').focus(); });
-    conn.on('data', d => {
-      if (d.t === 'busy') status('Computer already has a phone');
-      if (d.t === 'new') restart();
+    blockedT = setTimeout(() => { if (conn === c && !c.open) { status('Network is blocking the connection — retrying…'); retry(); } }, 15000);
+    c.on('open', () => {
+      if (conn !== c) return;
+      clearTimeout(blockedT); lastPong = Date.now();
+      status('Connected', true); send({ t: 'view', v: pview });
+      // Words said while disconnected go now.
+      if (unsent().trim()) autoSend();
+      if (first) { first = false; $('msg').focus(); } else toast('Reconnected');
+    });
+    c.on('data', d => {
+      if (conn !== c) return;
+      lastPong = Date.now();
+      if (d.t === 'busy') { busy = true; status('Computer already has a phone'); }
+      if (d.t === 'new') { ending = true; restart(); }
       if (d.t === 'state') { cstate = d.v; renderReady(); }
       if (d.t === 'cleared') onCleared(d.why);
     });
-    conn.on('close', () => { status('Disconnected — tap New session'); cstate = ''; renderReady(); });
+    c.on('close', () => {
+      if (conn !== c || ending || busy) return;
+      trying(); cstate = ''; renderReady(); retry(500);
+    });
+  }
+  link();
+  // ?debug: test hooks that cut the connection the way a phone does when you switch apps.
+  if (/[?&]debug/.test(location.search)) window.__vlp = {
+    drop: () => conn && conn.peerConnection && conn.peerConnection.close(),
+    kill: () => { try { peer.destroy(); } catch {} },
+    hide: () => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); },
+    show: () => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); },
   };
-  peer.on('open', connect);
-  peer.on('error', e => status(e.type === 'peer-unavailable' ? 'Code not found — check the computer' : 'Error: ' + e.type));
+  // Keepalive: say hello every 4 s. If the computer hasn't answered in 12 s, the link died
+  // without saying so (common after switching apps), so make a fresh one.
+  setInterval(() => {
+    if (document.hidden || ending || busy) return;
+    if (open()) { conn.send({ t: 'ping' }); if (Date.now() - lastPong > 12000) { trying(); link(); } }
+  }, 4000);
+  // Back to the page, or back online: reconnect right away if needed.
+  const revive = () => { if (!open() && Date.now() - linkAt < 5000) return; // already trying
+    if (!document.hidden && !ending && !busy && (!open() || Date.now() - lastPong > 8000)) { trying(); link(); } };
+  document.addEventListener('visibilitychange', revive);
+  addEventListener('online', revive);
+  addEventListener('pageshow', e => { if (e.persisted) revive(); });
   const open = () => conn && conn.open;
   const send = o => open() && conn.send(o);
   const msg = $('msg');
@@ -2900,7 +2987,7 @@ function startPhone(code) {
   // Start over: wipe what you said here and on the computer.
   // New session: leave this computer and go back to the connect screen (scan or type a code).
   function restart() {
-    clearTimeout(pauseT); clearTimeout(draftT);
+    ending = true; clearTimeout(pauseT); clearTimeout(draftT); clearTimeout(retryT);
     try { if (open()) conn.close(); peer.destroy(); } catch {}
     location.hash = 'phone'; location.reload();
   }
