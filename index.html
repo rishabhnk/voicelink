@@ -95,10 +95,17 @@ textarea::placeholder{color:var(--mute)}
 .pip{position:relative}
 .pip .bar{align-items:center}
 .pip .bar #pst{margin-left:auto}
-.pip .tog{min-height:24px;padding:0 10px;font-size:12px;font-weight:500;background:var(--soft);color:var(--ink);border-radius:99px}
+.pip .seg{display:flex;gap:2px;background:var(--soft);border-radius:99px;padding:2px;flex:none}
+.pip .seg button{min-height:22px;padding:0 9px;font-size:11px;font-weight:500;background:transparent;color:var(--mute);border-radius:99px}
+.pip .seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+.pip.status{flex-direction:row;align-items:center;gap:6px;padding:0 6px}
+.pip.status .txt,.pip.status .bar b,.pip.status #pst{display:none}
+.pip.status .bar{order:2;padding:0}
+.pip.status .foot{flex:1;margin:0;padding:8px 10px;font-size:12px;border-radius:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pip .foot[draggable=true]{cursor:grab}
 .pip.compact .bar{position:absolute;top:8px;right:8px;padding:0}
 .pip.compact .bar b,.pip.compact #pst{display:none}
-.pip.compact .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 84px 4px 14px;font-size:15px}
+.pip.compact .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 150px 4px 14px;font-size:15px}
 .pip.compact .foot{margin:0 8px 8px;padding:6px 10px;font-size:12px;border-radius:10px}
 .pip .txt[draggable=true]{cursor:grab}
 .pip .txt[draggable=true]:active{cursor:grabbing}
@@ -236,7 +243,7 @@ function startComputer() {
   peer.on('connection', c => {
     if (conn && conn.open) { c.on('open', () => { c.send({ t: 'busy' }); setTimeout(() => c.close(), 300); }); return; }
     conn = c;
-    c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastReady = null; pushReady(); });
+    c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastReady = null; lastState = null; pushReady(); pushState(); });
     c.on('data', d => {
       if (d.t === 'draft') { draft = d.v || ''; if (draft && prep) clearTimeout(quietT); }
       if (d.t === 'send') onWords(d.v);
@@ -361,19 +368,37 @@ function startComputer() {
   function render() {
     if (document.activeElement !== out) out.value = block;
     $('draft').textContent = draft ? '… ' + draft : '';
-    renderPip();
+    renderPip(); pushState();
   }
   out.addEventListener('input', () => { block = out.value; inClip = false; renderPip(); });
 
+  // What the floating window (and the phone) should say right now.
+  function state() {
+    return failNote ? 'error' : draft ? 'listening' : block && inClip ? 'copied' :
+      block && prepB && !prep ? 'final' : block && prep ? 'waiting' : block ? 'uncopied' :
+      prep ? 'armed' : autoOK === false ? 'readyManual' : 'ready';
+  }
+  // [long text, short text, colour]
+  const SAY = {
+    error:       [() => failNote, () => 'Copy blocked — press Ctrl+C', ''],
+    listening:   [() => 'Listening…', () => 'Listening…', 'live'],
+    copied:      [() => 'Copied ✓ — press ' + PK + ', or drag the text into your box', () => 'Copied ✓ — ' + PK + ' or drag', ''],
+    final:       [() => 'New words are copied when you click into your box', () => 'New words copy when you leave', ''],
+    waiting:     [() => 'Got it — copies itself when you stop talking', () => 'Copies when you stop talking', 'live'],
+    uncopied:    [() => 'Drag the text into your box, or click to copy', () => 'Drag it, or click to copy', ''],
+    armed:       [() => 'Ready — speak now, it will copy itself', () => 'Ready — speak now', 'idle'],
+    readyManual: [() => 'Ready for the next dictation — speak, then drag the words or click to copy', () => 'Ready — speak, then drag or click', 'idle'],
+    ready:       [() => 'Ready for the next dictation — click here before you speak', () => 'Click here, then speak', 'idle'],
+  };
   function renderPip() {
     if (!pip) return;
     const D = pip.document, el = id => D.getElementById(id);
     el('pst').textContent = $('stxt').textContent;
-    if (compact) {
+    if (view === 'line') {
       // One line: the newest words, live ones included.
       const t = (block + (draft ? ' ' + draft : '')).trim();
       // Fit roughly what the strip can hold (about 8px a character), cutting from the front.
-      const fit = Math.max(16, Math.floor((pip.innerWidth - 110) / 8));
+      const fit = Math.max(16, Math.floor((pip.innerWidth - 170) / 8));
       el('ptxt').textContent = t ? (t.length > fit ? '…' + t.slice(-fit).replace(/^\S*\s/, '') : t) : 'Talk into your phone.';
       el('ptxt').className = t ? '' : 'done';
       el('pdr').textContent = '';
@@ -382,19 +407,19 @@ function startComputer() {
       el('ptxt').className = block ? '' : 'done';
       el('pdr').textContent = draft;
     }
-    el('pbody').draggable = !!block;
-    const [txt, cls] =
-      failNote ? [compact ? 'Copy blocked — press Ctrl+C' : failNote, ''] :
-      draft ? ['Listening…', 'live'] :
-      block && inClip ? [compact ? 'Copied ✓ — ' + PK + ' or drag' : 'Copied ✓ — press ' + PK + ', or drag the text into your box', ''] :
-      block && prepB && !prep ? [compact ? 'New words copy when you leave' : 'New words are copied when you click into your box', ''] :
-      block && prep ? [compact ? 'Copies when you stop talking' : 'Got it — copies itself when you stop talking', 'live'] :
-      block ? [compact ? 'Drag it, or click to copy' : 'Drag the text into your box, or click to copy', ''] :
-      prep ? [compact ? 'Ready — speak now' : 'Ready — speak now, it will copy itself', 'idle'] :
-      autoOK === false ? [compact ? 'Ready — speak, then drag or click' : 'Ready for the next dictation — speak, then drag the words or click to copy', 'idle'] :
-      [compact ? 'Click here, then speak' : 'Ready for the next dictation — click here before you speak', 'idle'];
-    const f = el('pfoot'); f.textContent = txt; f.className = 'foot ' + cls;
+    // In Status view there's no text to grab, so the status bar itself is the drag handle.
+    el('pbody').draggable = !!block && view !== 'status';
+    el('pfoot').draggable = !!block && view === 'status';
+    const [long, short, cls] = SAY[state()];
+    const f = el('pfoot'); f.textContent = view === 'full' ? long() : short(); f.className = 'foot ' + cls;
     el('pbody').scrollTop = 1e9;
+  }
+
+  // Tell the phone the copy status, so you can follow it there too.
+  let lastState = null;
+  function pushState() {
+    const st = state();
+    if (conn && conn.open && st !== lastState) { lastState = st; conn.send({ t: 'state', v: st }); }
   }
 
   // Tell the phone whether words would copy themselves right now.
@@ -404,26 +429,29 @@ function startComputer() {
     if (conn && conn.open && r !== lastReady) { lastReady = r; conn.send({ t: 'ready', v: r }); }
   };
 
-  // Compact mode: a thin strip with just the newest words and the status. Remembered between visits.
-  const SIZE = { full: 240, compact: 92 }, W = 380;
-  let compact = false;
-  try { compact = localStorage.getItem('voicelink-compact') === 'on'; } catch {}
-  function setCompact(on) {
-    compact = on;
-    try { localStorage.setItem('voicelink-compact', on ? 'on' : 'off'); } catch {}
+  // Views: 'full' (all the words), 'line' (one line of the newest words), 'status' (just the status).
+  // The status always shows. Remembered between visits.
+  const SIZE = { full: 240, line: 92, status: 52 }, W = 380;
+  let view = 'full';
+  try {
+    view = localStorage.getItem('voicelink-view') || (localStorage.getItem('voicelink-compact') === 'on' ? 'line' : 'full');
+    if (!SIZE[view]) view = 'full';
+  } catch {}
+  function setView(v) {
+    view = v;
+    try { localStorage.setItem('voicelink-view', v); } catch {}
     if (!pip) return;
     const D = pip.document;
-    D.body.classList.toggle('compact', on);
-    const t = D.getElementById('ptog');
-    t.textContent = on ? 'Expand' : 'Compact';
-    t.setAttribute('aria-pressed', on);
-    try { pip.resizeBy(0, (on ? SIZE.compact : SIZE.full) - pip.innerHeight); } catch {}
+    D.body.classList.toggle('compact', v === 'line');
+    D.body.classList.toggle('status', v === 'status');
+    D.querySelectorAll('#pseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
+    try { pip.resizeBy(0, SIZE[v] - pip.innerHeight); } catch {}
     renderPip();
   }
 
   $('pop').onclick = async () => {
     if (pip) { pip.focus(); return; }
-    const w = W, h = compact ? SIZE.compact : SIZE.full;
+    const w = W, h = SIZE[view];
     try {
       pip = window.documentPictureInPicture
         ? await documentPictureInPicture.requestWindow({ width: w, height: h })
@@ -435,20 +463,21 @@ function startComputer() {
     D.head.innerHTML = '<meta charset="utf-8">' + [...document.querySelectorAll('style,link[rel=stylesheet]')].map(n => n.outerHTML).join('');
     D.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
     D.body.className = 'pip';
-    D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span><button class="tog" id="ptog" aria-pressed="false">Compact</button></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot"></div>';
+    D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span><div class="seg" id="pseg" role="group" aria-label="View"><button data-v="full" title="All the words">Text</button><button data-v="line" title="One line of words">Line</button><button data-v="status" title="Just the status">Status</button></div></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot"></div>';
     D.body.addEventListener('click', e => { if (e.target.closest('button')) return; if (!block || inClip) newDictation(); else copyNow(pip); });
-    D.getElementById('ptog').addEventListener('click', e => { e.stopPropagation(); setCompact(!compact); });
+    D.querySelectorAll('#pseg button').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); setView(b.dataset.v); }));
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
-    const body = D.getElementById('pbody');
-    body.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
-    body.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
+    for (const h of [D.getElementById('pbody'), D.getElementById('pfoot')]) {
+      h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
+      h.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
+    }
     D.addEventListener('pointerdown', () => { pipArmed = true; failNote = ''; pushReady(); }, true);
     pip.addEventListener('focus', () => { pipArmed = true; focusChanged(); });
     pip.addEventListener('blur', () => { settleFinal(); pipArmed = false; focusChanged(); });
-    pip.addEventListener('resize', () => compact && renderPip());
+    pip.addEventListener('resize', () => view === 'line' && renderPip());
     pip.addEventListener('pagehide', () => { pip = null; pipArmed = false; pushReady(); $('pop').textContent = 'Open floating window'; });
     $('pop').textContent = 'Floating window is open';
-    setCompact(compact);
+    setView(view);
   };
 
   $('copy').onclick = () => copyNow(window);
@@ -478,6 +507,7 @@ function startPhone(code) {
     conn.on('data', d => {
       if (d.t === 'busy') status('Computer already has a phone');
       if (d.t === 'ready') { ready = d.v; renderReady(); }
+      if (d.t === 'state') { cstate = d.v; renderReady(); }
       if (d.t === 'cleared') onCleared(d.why);
     });
     conn.on('close', () => { status('Disconnected — reload to reconnect'); ready = false; renderReady(); });
@@ -492,7 +522,7 @@ function startPhone(code) {
   // ready: a computer window is active, so words copy themselves.
   // sentUpTo: only the new part is sent. The text box isn't cleared while you may still be
   // dictating, because clearing it mid-dictation confuses the phone's keyboard.
-  let ready = false, sentUpTo = 0, clearLater = false;
+  let ready = false, sentUpTo = 0, clearLater = false, cstate = '';
   const unsent = () => msg.value.slice(sentUpTo);
 
   // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
@@ -503,10 +533,17 @@ function startPhone(code) {
     clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
     toast(why === 'pasted' ? 'Pasted — ready for the next one' : why === 'new' ? 'Ready for the next one' : 'Cleared');
   }
+  // The computer's copy status, when there's something to say; otherwise whether it's ready.
+  const COPY = {
+    copied:   ['yes',  'Copied ✓ Paste it now.'],
+    final:    ['info', 'New words: they copy when you click into your box.'],
+    uncopied: ['no',   'Not copied yet: click the floating window, or drag the words.'],
+    armed:    ['yes',  'Computer ready: speak now, it copies itself.'],
+  };
   function renderReady() {
-    const [cls, txt] = ready
+    const [cls, txt] = COPY[cstate] || (ready
       ? ['yes', 'Computer ready: your words copy themselves.']
-      : ['info', 'Your words go to the floating window. Drag them into your box.'];
+      : ['info', 'Your words go to the floating window. Drag them into your box.']);
     const r = $('ready'); r.className = 'ready ' + cls; r.textContent = txt;
   }
   function autoSend() {
