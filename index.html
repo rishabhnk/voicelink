@@ -255,7 +255,11 @@ function startComputer() {
   });
 
   const add = v => { block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
-  const clearBlock = () => { block = ''; inClip = false; last = ''; failNote = ''; render(); };
+  // why: 'pasted' (you left to paste, or dragged it out) or 'clear' (a button). The phone clears too.
+  const clearBlock = (why = 'clear') => {
+    block = ''; inClip = false; last = ''; failNote = ''; render();
+    if (conn && conn.open) conn.send({ t: 'cleared', why });
+  };
   const active = () => pip && pip.document.hasFocus() ? pip : document.hasFocus() ? window : null;
 
   // Browsers only let a page write the clipboard while one of its windows is the active window.
@@ -282,7 +286,7 @@ function startComputer() {
   // Short delay: clicking between our two windows fires blur on one just before focus on the other.
   let leaveT;
   const focusChanged = () => { clearTimeout(leaveT); leaveT = setTimeout(() => {
-    if (!active() && inClip) clearBlock(); else render();
+    if (!active() && inClip) clearBlock('pasted'); else render();
     pushReady();
   }, 120); };
   addEventListener('focus', focusChanged); addEventListener('blur', focusChanged);
@@ -367,7 +371,7 @@ function startComputer() {
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
     const body = D.getElementById('pbody');
     body.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
-    body.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock(); });
+    body.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
     pip.addEventListener('focus', focusChanged);
     pip.addEventListener('blur', focusChanged);
     pip.addEventListener('resize', () => compact && renderPip());
@@ -377,7 +381,7 @@ function startComputer() {
   };
 
   $('copy').onclick = () => copyNow(window);
-  $('clear').onclick = clearBlock;
+  $('clear').onclick = () => clearBlock('clear');
   $('end').onclick = () => { clearBlock(); if (pip) pip.close(); peer.destroy(); location.hash = ''; location.reload(); };
   addEventListener('beforeunload', () => { if (pip) pip.close(); peer && peer.destroy(); });
 }
@@ -403,6 +407,7 @@ function startPhone(code) {
     conn.on('data', d => {
       if (d.t === 'busy') status('Computer already has a phone');
       if (d.t === 'ready') { ready = d.v; renderReady(); }
+      if (d.t === 'cleared') onCleared(d.why);
     });
     conn.on('close', () => { status('Disconnected — reload to reconnect'); ready = false; renderReady(); });
   };
@@ -417,7 +422,15 @@ function startPhone(code) {
   // held: (auto-send off) Done was tapped while the computer wasn't ready; text waits for "Send to computer".
   // sentUpTo: auto-send sends only the new part. The field isn't cleared while you may still be
   // dictating, because clearing it mid-dictation confuses the phone's keyboard.
-  let ready = false, held = false, sentUpTo = 0;
+  let ready = false, held = false, sentUpTo = 0, clearLater = false;
+  // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
+  // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
+  // so nothing you're saying is lost.
+  function onCleared(why) {
+    if (unsent().trim()) { clearLater = true; return; }
+    clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; held = false; clearLater = false; renderReady();
+    toast(why === 'pasted' ? 'Pasted — ready for the next one' : 'Cleared');
+  }
   try { autoBox.checked = localStorage.getItem('voicelink-auto') !== 'off'; } catch { autoBox.checked = true; }
   const auto = () => autoBox.checked;
   const unsent = () => msg.value.slice(sentUpTo);
@@ -443,6 +456,7 @@ function startPhone(code) {
     if (!v || !open()) return;
     clearTimeout(draftT); send({ t: 'send', v }); send({ t: 'draft', v: '' });
     sentUpTo = msg.value.length;
+    if (clearLater) { clearLater = false; msg.value = ''; sentUpTo = 0; }
   }
   msg.addEventListener('input', () => {
     if (msg.value.length < sentUpTo) sentUpTo = msg.value.length;
@@ -466,7 +480,7 @@ function startPhone(code) {
     if (v && !open()) return toast('Not connected');
     if (v && !auto() && !ready && !held) { held = true; renderReady(); toast('Saved — not sent yet'); return; }
     if (v) { clearTimeout(draftT); send({ t: 'send', v }); send({ t: 'draft', v: '' }); }
-    msg.value = ''; sentUpTo = 0; held = false; renderReady();
+    msg.value = ''; sentUpTo = 0; held = false; clearLater = false; renderReady();
     if (v) toast('Sent to computer');
     msg.focus();
   };
