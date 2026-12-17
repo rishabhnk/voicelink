@@ -261,7 +261,10 @@ function startComputer() {
     c.on('close', () => { status('Phone disconnected'); conn = null; render(); });
   });
 
-  let awayCopied = false; // a part was copied while you're in another program, waiting for your paste
+  // awayCopied: a part was copied while you're in another program, waiting for your paste.
+  // lastPart: that part, so you can still drag it into a box instead of pressing paste.
+  let awayCopied = false, lastPart = '';
+  const dragText = () => block || (awayCopied ? lastPart : '');
   const add = v => { awayCopied = false; block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
   // why: 'pasted' (you left to paste, or dragged it out) or 'clear' (a button). The phone clears too.
   const clearBlock = (why = 'clear') => {
@@ -313,7 +316,7 @@ function startComputer() {
         inClip = true; failNote = '';
         // Copied while you're in another program: you'll paste it where you are, so it counts as
         // pasted. The next words start fresh, and the next Ctrl+V adds just those.
-        if (!active()) { clearBlock('copied'); awayCopied = true; render(); pushReady(); return; } // the phone keeps its words
+        if (!active()) { clearBlock('copied'); awayCopied = true; lastPart = me.text; render(); pushReady(); return; } // the phone keeps its words
         if (me.kind === 'quick') toast('Copied — press ' + PK);
       }
       render(); pushReady();
@@ -442,8 +445,8 @@ function startComputer() {
     }
     // In Status view there's no text to grab, so the status bar itself is the drag handle.
     // In Button view there's no text to grab, so the button itself is the drag handle.
-    el('pbody').draggable = !!block && view !== 'mini';
-    el('pfoot').draggable = !!block && view === 'mini';
+    el('pbody').draggable = !!dragText() && view !== 'mini';
+    el('pfoot').draggable = !!dragText() && view === 'mini';
     const [long, short, cls, word] = SAY[state()];
     const f = el('pfoot'); f.className = 'foot ' + cls; f.title = long();
     el('plbl').textContent = view === 'mini' ? word : view === 'full' ? long() : short();
@@ -508,7 +511,7 @@ function startComputer() {
     });
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
     for (const h of [D.getElementById('pbody'), D.getElementById('pfoot')]) {
-      h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
+      h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', dragText()); e.dataTransfer.effectAllowed = 'copy'; });
       h.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
     }
     D.addEventListener('pointerdown', () => { pipArmed = true; failNote = ''; pushReady(); }, true);
