@@ -2531,6 +2531,18 @@ var qrcode = function() {
 {
 const $ = id => document.getElementById(id);
 const PREFIX = 'voicelink-v1-';
+// Relay for networks (like hospitals) that block the direct phone-to-computer link.
+// It uses the ordinary secure-web port (443), which firewalls let through. The relay only passes
+// along encrypted data; it can't read the text. Fill RELAY in with the relay account's details.
+const RELAY = { username: '18cca6ef39a4a50f7c7f6add', credential: 'zbpWSqZoz+UJrlb2' };
+const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }].concat(RELAY.username ? [
+  { urls: 'turn:standard.relay.metered.ca:80', ...RELAY },
+  { urls: 'turn:standard.relay.metered.ca:80?transport=tcp', ...RELAY },
+  { urls: 'turn:standard.relay.metered.ca:443', ...RELAY },
+  { urls: 'turns:standard.relay.metered.ca:443?transport=tcp', ...RELAY },
+] : []),
+  // ?relayonly forces the relay (for testing the blocked-network path).
+  iceTransportPolicy: /[?&]relayonly/.test(location.search) ? 'relay' : 'all' };
 const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const show = id => ['pairView','recvView','joinView','phone'].forEach(v => $(v).hidden = v !== id);
 const status = (txt, on) => { $('stxt').textContent = txt; $('status').classList.toggle('on', !!on); };
@@ -2594,7 +2606,7 @@ function startComputer() {
   let pipArmed = false;
   const out = $('out');
 
-  peer = new Peer(PREFIX + code);
+  peer = new Peer(PREFIX + code, { config: ICE });
   peer.on('open', () => status('Waiting for phone'));
   peer.on('error', e => status('Error: ' + e.type));
   peer.on('disconnected', () => peer.reconnect());
@@ -2928,10 +2940,12 @@ function startPhone(code) {
     return;
   }
   show('phone'); status('Connecting…');
-  const peer = new Peer();
+  const peer = new Peer({ config: ICE });
   let conn, draftT, pauseT;
   const connect = () => {
     conn = peer.connect(PREFIX + code, { reliable: true });
+    // Found the computer but no link after 15 s: the network is blocking it. Say so instead of hanging.
+    setTimeout(() => { if (!conn.open) status('Network is blocking the connection — tap New session to retry'); }, 15000);
     conn.on('open', () => { status('Connected', true); send({ t: 'view', v: pview }); $('msg').focus(); });
     conn.on('data', d => {
       if (d.t === 'busy') status('Computer already has a phone');
