@@ -320,6 +320,7 @@ function startComputer() {
       }
       if (prepB === me) prepB = null;
       if (!prep && !prepB && me.text === undefined && autoOK === null) autoOK = false;
+      if (me.manual && me.text !== undefined) failNote = 'Copy blocked — select the text and press Ctrl+C';
       render(); pushReady();
     });
     return me;
@@ -358,6 +359,14 @@ function startComputer() {
     if (prep) return settlePrep();
     if (!prepB || !block || inClip) return;
     const me = prepB; prepB = null; me.kind = 'quick'; fill(me);
+  }
+  // Copy what's held right now, from a click, and line up the next copy for words you add.
+  function clickCopy() {
+    if (!pip || !pip.ClipboardItem) return copyNow(pip);
+    clearTimeout(quietT);
+    for (const p of [prep, prepB]) if (p) p.reject(new Error('replaced'));
+    prep = prepB = null;
+    const me = startWrite('quick'); me.manual = true; fill(me);
   }
   function onWords(v) {
     add(v); last = v; draft = '';
@@ -484,7 +493,12 @@ function startComputer() {
     D.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
     D.body.className = 'pip';
     D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot">' + MIC + '<span id="plbl"></span></div>';
-    D.body.addEventListener('click', e => { if (e.target.closest('button')) return; if (!block || inClip) newDictation(); else copyNow(pip); });
+    // A click never throws away words you haven't pasted: with nothing held it starts fresh;
+    // with words already copied it gets ready to add to them; otherwise it copies them now.
+    D.body.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      if (!block) newDictation(); else if (inClip) prepareCopy(); else clickCopy();
+    });
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
     for (const h of [D.getElementById('pbody'), D.getElementById('pfoot')]) {
       h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
