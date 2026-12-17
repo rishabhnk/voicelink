@@ -297,28 +297,33 @@ function startComputer() {
   //                  so words added after the quick copy are included. Browsers may refuse this
   //                  second copy; then everything works as with the quick copy alone.
   // autoOK: false once the browser has refused prepared copies altogether.
-  let prep = null, prepB = null, autoOK = null, quietT;
+  // more: spare prepared copies, so a third or fourth sentence can copy itself while you're away.
+  let prep = null, prepB = null, more = [], autoOK = null, quietT;
+  const nextSpare = () => more.shift() || null;
   function startWrite(kind) {
     let resolve, reject;
     const words = new Promise((y, n) => { resolve = y; reject = n; });
     const me = { kind, resolve, reject, text: undefined };
     pip.navigator.clipboard.write([new pip.ClipboardItem({ 'text/plain': words })]).then(() => {
       autoOK = true;
+      // Line up another copy for words you add next (refused in some browsers; then a click copies).
+      if (!prep && !prepB && pip) prepB = startWrite('final');
       if (me.text !== undefined && block === me.text) {
         inClip = true; failNote = '';
+        // Copied while you're in another program: you'll paste it where you are, so it counts as
+        // pasted. The next words start fresh, and the next Ctrl+V adds just those.
+        if (!active()) { clearBlock('pasted'); pushReady(); return; }
         if (me.kind === 'quick') toast('Copied — press ' + PK);
-        else if (!active()) { clearBlock('pasted'); return; } // you've left to paste it
       }
-      // Line up another copy for words you add next (refused in some browsers; then a click copies).
-      if (!prep && !prepB && pip && block) prepB = startWrite('final');
       render(); pushReady();
     }).catch(() => {
       if (prep === me) {
         prep = null;
         // Refused before any words: let the second copy take over the quick job.
-        if (me.text === undefined && prepB) { prep = prepB; prepB = null; prep.kind = 'quick'; }
+        if (me.text === undefined && prepB) { prep = prepB; prepB = nextSpare(); prep.kind = 'quick'; }
       }
-      if (prepB === me) prepB = null;
+      if (prepB === me) prepB = nextSpare();
+      more = more.filter(x => x !== me);
       if (!prep && !prepB && me.text === undefined && autoOK === null) autoOK = false;
       if (me.manual && me.text !== undefined) failNote = 'Copy blocked — select the text and press Ctrl+C';
       render(); pushReady();
@@ -327,9 +332,10 @@ function startComputer() {
   }
   function prepareCopy() {
     if (prep || !pip || !pip.ClipboardItem) return;
-    if (prepB) { prepB.reject(new Error('replaced')); prepB = null; }
+    for (const p of [prepB, ...more]) if (p) p.reject(new Error('replaced'));
     prep = startWrite('quick');
     prepB = startWrite('final');
+    more = [startWrite('final'), startWrite('final'), startWrite('final')];
     render(); pushReady();
   }
   const fill = me => { me.text = block; me.resolve(new Blob([block], { type: 'text/plain' })); };
@@ -343,7 +349,7 @@ function startComputer() {
   function settleFinal() {
     settlePrep();
     if (!prepB || !block || inClip) return;
-    const me = prepB; prepB = null; fill(me);
+    const me = prepB; prepB = nextSpare(); fill(me);
   }
   // A click on the floating window when it's empty, or when its text was already copied,
   // starts the next dictation: the old text goes, and new prepared copies start.
@@ -358,14 +364,14 @@ function startComputer() {
   function settleNext() {
     if (prep) return settlePrep();
     if (!prepB || !block || inClip) return;
-    const me = prepB; prepB = null; me.kind = 'quick'; fill(me);
+    const me = prepB; prepB = nextSpare(); me.kind = 'quick'; fill(me);
   }
   // Copy what's held right now, from a click, and line up the next copy for words you add.
   function clickCopy() {
     if (!pip || !pip.ClipboardItem) return copyNow(pip);
     clearTimeout(quietT);
-    for (const p of [prep, prepB]) if (p) p.reject(new Error('replaced'));
-    prep = prepB = null;
+    for (const p of [prep, prepB, ...more]) if (p) p.reject(new Error('replaced'));
+    prep = prepB = null; more = [];
     const me = startWrite('quick'); me.manual = true; fill(me);
   }
   function onWords(v) {
