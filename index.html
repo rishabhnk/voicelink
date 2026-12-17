@@ -89,7 +89,7 @@ textarea::placeholder{color:var(--mute)}
 .ready{display:flex;align-items:center;gap:10px;border-radius:16px;padding:12px 16px;margin-bottom:14px;font-weight:500;font-size:15px;background:var(--soft);transition:color .4s}
 .ready::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--orange);transition:background .4s}
 .ready.yes::before{background:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 22%,transparent)}
-#phone textarea{min-height:56vh;font-size:21px;border-radius:26px}
+#phone textarea{min-height:50vh;font-size:21px;border-radius:26px}
 .ready.info::before{background:var(--blue)}
 .pip{position:relative}
 .pip .bar{align-items:center}
@@ -176,7 +176,8 @@ textarea::placeholder{color:var(--mute)}
   <section id="phone" hidden>
     <div id="ready" class="ready no"></div>
     <textarea id="msg" placeholder="Tap here, then tap the microphone on your keyboard and speak."></textarea>
-    <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation.</p>
+    <div class="row"><button id="pclear" class="ghost">Clear</button></div>
+    <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation. Tap Clear to start over.</p>
   </section>
 </main>
 <div id="toast"></div>
@@ -215,6 +216,9 @@ function startComputer() {
   // block: words received but not pasted yet. inClip: block is on the clipboard right now.
   // Once it has been copied and you leave our windows (to paste), or you drag it out, it clears.
   let peer, conn, pip = null, last = '', block = '', inClip = false, draft = '', failNote = '';
+  // pipArmed: you clicked the floating window and haven't left it. Chrome's focus report for the
+  // floating window isn't reliable on every system, so a click counts as "active" on its own.
+  let pipArmed = false;
   const out = $('out');
 
   peer = new Peer(PREFIX + code);
@@ -227,7 +231,8 @@ function startComputer() {
     c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastReady = null; pushReady(); });
     c.on('data', d => {
       if (d.t === 'draft') draft = d.v || '';
-      if (d.t === 'send') { add(d.v); last = d.v; draft = ''; autoCopy(); }
+      if (d.t === 'send') onWords(d.v);
+      if (d.t === 'clear') { clearBlock('clear'); toast('Cleared from phone'); }
       render();
     });
     c.on('close', () => { status('Phone disconnected'); conn = null; render(); });
@@ -236,10 +241,10 @@ function startComputer() {
   const add = v => { block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
   // why: 'pasted' (you left to paste, or dragged it out) or 'clear' (a button). The phone clears too.
   const clearBlock = (why = 'clear') => {
-    block = ''; inClip = false; last = ''; failNote = ''; render();
+    block = ''; inClip = false; last = ''; failNote = ''; draft = ''; render();
     if (conn && conn.open) conn.send({ t: 'cleared', why });
   };
-  const active = () => pip && pip.document.hasFocus() ? pip : document.hasFocus() ? window : null;
+  const active = () => pip && (pipArmed || pip.document.hasFocus()) ? pip : document.hasFocus() ? window : null;
 
   // Browsers only let a page write the clipboard while one of its windows is the active window.
   const writeClip = async (win, text) => {
@@ -250,10 +255,30 @@ function startComputer() {
       const ok = D.execCommand('copy'); ta.remove(); return ok;
     } catch { return false; }
   };
+  // Always try to copy, even when unsure the window is active: Chrome itself refuses when it isn't.
   async function autoCopy() {
-    const win = active();
-    if (win && block && await writeClip(win, block)) { inClip = true; failNote = ''; }
+    if (!block) return false;
+    const armed = pipArmed, win = active() || pip, text = block;
+    const ok = !!win && await writeClip(win, text);
+    if (ok && block !== text) return render(), true; // cleared or changed meanwhile
+    if (ok) { inClip = true; failNote = ''; if (win === pip && !pipArmed) { pipArmed = true; pushReady(); } }
+    else {
+      if (armed) failNote = 'Not copied — click here to copy';
+      if (pipArmed) { pipArmed = false; pushReady(); }
+    }
     render();
+    return ok;
+  }
+  // New words. If the last text was copied and copying now fails, you've left to paste it:
+  // start fresh with just the new words (a backup for systems that don't report leaving).
+  async function onWords(v) {
+    const prev = inClip ? block : null;
+    add(v); last = v; draft = '';
+    const ok = await autoCopy();
+    if (!ok && prev !== null && block.startsWith(prev)) {
+      block = block.slice(prev.length).replace(/^\s+/, ''); failNote = ''; render();
+      if (conn && conn.open) conn.send({ t: 'cleared', why: 'pasted' });
+    }
   }
   async function copyNow(win) {
     if (!block) return render();
@@ -268,7 +293,8 @@ function startComputer() {
     if (!active() && inClip) clearBlock('pasted'); else render();
     pushReady();
   }, 120); };
-  addEventListener('focus', focusChanged); addEventListener('blur', focusChanged);
+  addEventListener('focus', () => { if (pipArmed && !(pip && pip.document.hasFocus())) pipArmed = false; focusChanged(); });
+  addEventListener('blur', focusChanged);
 
   function render() {
     if (document.activeElement !== out) out.value = block;
@@ -279,7 +305,7 @@ function startComputer() {
 
   function renderPip() {
     if (!pip) return;
-    const D = pip.document, el = id => D.getElementById(id), focused = D.hasFocus();
+    const D = pip.document, el = id => D.getElementById(id), focused = pipArmed || D.hasFocus();
     el('pst').textContent = $('stxt').textContent;
     if (compact) {
       // One line: the newest words, live ones included.
@@ -351,10 +377,11 @@ function startComputer() {
     const body = D.getElementById('pbody');
     body.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
     body.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
-    pip.addEventListener('focus', focusChanged);
-    pip.addEventListener('blur', focusChanged);
+    D.addEventListener('pointerdown', () => { pipArmed = true; failNote = ''; pushReady(); }, true);
+    pip.addEventListener('focus', () => { pipArmed = true; focusChanged(); });
+    pip.addEventListener('blur', () => { pipArmed = false; focusChanged(); });
     pip.addEventListener('resize', () => compact && renderPip());
-    pip.addEventListener('pagehide', () => { pip = null; pushReady(); $('pop').textContent = 'Open floating window'; });
+    pip.addEventListener('pagehide', () => { pip = null; pipArmed = false; pushReady(); $('pop').textContent = 'Open floating window'; });
     $('pop').textContent = 'Floating window is open';
     setCompact(compact);
   };
@@ -431,6 +458,13 @@ function startPhone(code) {
   });
   // Keyboard closed: dictation is over, so send what's left and start fresh.
   msg.addEventListener('blur', () => { clearTimeout(pauseT); autoSend(); msg.value = ''; sentUpTo = 0; });
+  // Start over: wipe what you said here and on the computer.
+  $('pclear').onclick = () => {
+    clearTimeout(pauseT); clearTimeout(draftT);
+    msg.value = ''; sentUpTo = 0; clearLater = false;
+    send({ t: 'draft', v: '' }); send({ t: 'clear' });
+    msg.focus();
+  };
   renderReady();
 }
 }
