@@ -122,6 +122,10 @@ textarea::placeholder{color:var(--mute)}
 .hint{font-size:14px;color:var(--mute);margin-top:18px;text-align:center}
 
 /* toast */
+.getapp{text-align:center;margin-top:36px;font-size:14px;color:var(--mute)}
+.linkbtn{min-height:36px;padding:0 14px;font-size:14px;font-weight:500;background:transparent;color:var(--blue)}
+.getapp p{margin-top:6px}
+@media(display-mode:standalone){.getapp{display:none!important}}
 #toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,16px);background:light-dark(rgba(29,29,31,.88),rgba(245,245,247,.92));color:var(--bg);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);padding:12px 22px;border-radius:99px;font-size:15px;font-weight:500;opacity:0;transition:opacity .35s var(--ease),transform .45s var(--ease);pointer-events:none;white-space:nowrap}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 
@@ -204,6 +208,11 @@ textarea::placeholder{color:var(--mute)}
     </div>
     <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation. Tap Clear to start over.</p>
   </section>
+  <!-- PHONE: a quiet way to install VoiceLink as an app -->
+  <div class="getapp" id="getapp" hidden>
+    <button class="linkbtn" id="getappBtn">Get the app</button>
+    <p id="getappHow" hidden></p>
+  </div>
 </main>
 <div id="toast"></div>
 
@@ -2536,6 +2545,26 @@ const isPhone = !!joinCode || /^#phone$/.test(location.hash) || (matchMedia('(po
 
 if (isPhone) startPhone(joinCode); else startComputer();
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// "Get the app": installs VoiceLink so it opens full screen, with its own icon and no browser tabs.
+// Hidden inside the installed app, on computers, and in saved copies.
+(() => {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (!isPhone || installed || !/^https?:$/.test(location.protocol)) return;
+  let ask = null;
+  const box = $('getapp'), how = $('getappHow');
+  box.hidden = false;
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; });
+  addEventListener('appinstalled', () => { box.hidden = true; toast('Installed — open VoiceLink from your home screen'); });
+  $('getappBtn').onclick = async () => {
+    if (ask) { ask.prompt(); const r = await ask.userChoice.catch(() => ({})); if (r.outcome === 'accepted') box.hidden = true; ask = null; return; }
+    // The browser didn't offer to install directly: explain how.
+    how.hidden = false;
+    how.textContent = /iPhone|iPad|iPod/.test(navigator.userAgent)
+      ? 'In Safari, tap the Share button, then Add to Home Screen.'
+      : 'Tap the ⋮ menu at the top right, then Install app (or Add to Home screen, then Install).';
+  };
+})();
 
 /* ---------------- COMPUTER ---------------- */
 function startComputer() {
