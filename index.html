@@ -270,39 +270,65 @@ function startComputer() {
     const win = active() || pip, text = block;
     const ok = !!win && await writeClip(win, text);
     if (ok && block === text) { inClip = true; failNote = ''; }
-    if (!ok && pipArmed && !prep) { pipArmed = false; pushReady(); }
+    if (!ok && pipArmed && !prep && !prepB) { pipArmed = false; pushReady(); }
     render();
     return ok;
   }
 
-  // Prepared copy. Chrome on some computers only lets the floating window copy during a click.
-  // So the click before you speak starts a copy right away, and the words are filled in when
-  // you stop talking. prep: that copy, waiting for words. autoOK: false once Chrome has refused it.
-  let prep = null, autoOK = null, quietT;
-  function prepareCopy() {
-    if (prep || !pip || !pip.ClipboardItem) return;
-    let resolve;
-    const words = new Promise(r => resolve = r);
-    const me = prep = { resolve, text: undefined };
+  // Prepared copies. Browsers only let the floating window copy during a click, so the click
+  // before you speak starts two copies right away and the words are filled in later:
+  //   prep  (quick): filled in when you pause, so it's ready fast.
+  //   prepB (final): filled in when you leave the window to paste, with everything said by then,
+  //                  so words added after the quick copy are included. Browsers may refuse this
+  //                  second copy; then everything works as with the quick copy alone.
+  // autoOK: false once the browser has refused prepared copies altogether.
+  let prep = null, prepB = null, autoOK = null, quietT;
+  function startWrite(kind) {
+    let resolve, reject;
+    const words = new Promise((y, n) => { resolve = y; reject = n; });
+    const me = { kind, resolve, reject, text: undefined };
     pip.navigator.clipboard.write([new pip.ClipboardItem({ 'text/plain': words })]).then(() => {
       autoOK = true;
-      if (me.text !== undefined && block === me.text) { inClip = true; failNote = ''; toast('Copied — press ' + PK); }
+      if (me.text !== undefined && block === me.text) {
+        inClip = true; failNote = '';
+        if (me.kind === 'quick') toast('Copied — press ' + PK);
+        else if (!active()) { clearBlock('pasted'); return; } // you've left to paste it
+      }
       render(); pushReady();
     }).catch(() => {
-      if (prep === me) prep = null;
-      autoOK = false; render(); pushReady();
+      if (prep === me) {
+        prep = null;
+        // Refused before any words: let the second copy take over the quick job.
+        if (me.text === undefined && prepB) { prep = prepB; prepB = null; prep.kind = 'quick'; }
+      }
+      if (prepB === me) prepB = null;
+      if (!prep && !prepB && me.text === undefined && autoOK === null) autoOK = false;
+      render(); pushReady();
     });
+    return me;
+  }
+  function prepareCopy() {
+    if (prep || !pip || !pip.ClipboardItem) return;
+    if (prepB) { prepB.reject(new Error('replaced')); prepB = null; }
+    prep = startWrite('quick');
+    prepB = startWrite('final');
     render(); pushReady();
   }
-  // Fill in the prepared copy with everything said so far.
+  const fill = me => { me.text = block; me.resolve(new Blob([block], { type: 'text/plain' })); };
+  // Fill in the quick copy with everything said so far.
   function settlePrep() {
     clearTimeout(quietT);
     if (!prep || !block) return;
-    const me = prep; prep = null; me.text = block;
-    me.resolve(new Blob([block], { type: 'text/plain' }));
+    const me = prep; prep = null; fill(me);
+  }
+  // You left the window (to paste): fill in the final copy, unless nothing changed since the quick one.
+  function settleFinal() {
+    settlePrep();
+    if (!prepB || !block || inClip) return;
+    const me = prepB; prepB = null; fill(me);
   }
   // A click on the floating window when it's empty, or when its text was already copied,
-  // starts the next dictation: the old text goes, and a prepared copy starts.
+  // starts the next dictation: the old text goes, and new prepared copies start.
   function newDictation() {
     if (block) {
       block = ''; inClip = false; last = ''; failNote = '';
@@ -361,6 +387,7 @@ function startComputer() {
       failNote ? [compact ? 'Copy blocked — press Ctrl+C' : failNote, ''] :
       draft ? ['Listening…', 'live'] :
       block && inClip ? [compact ? 'Copied ✓ — ' + PK + ' or drag' : 'Copied ✓ — press ' + PK + ', or drag the text into your box', ''] :
+      block && prepB && !prep ? [compact ? 'New words copy when you leave' : 'New words are copied when you click into your box', ''] :
       block && prep ? [compact ? 'Copies when you stop talking' : 'Got it — copies itself when you stop talking', 'live'] :
       block ? [compact ? 'Drag it, or click to copy' : 'Drag the text into your box, or click to copy', ''] :
       prep ? [compact ? 'Ready — speak now' : 'Ready — speak now, it will copy itself', 'idle'] :
@@ -373,7 +400,7 @@ function startComputer() {
   // Tell the phone whether words would copy themselves right now.
   let lastReady = null;
   const pushReady = () => {
-    const r = !!prep || document.hasFocus() || (!!pip && (pipArmed || pip.document.hasFocus()) && autoOK !== false);
+    const r = !!prep || !!prepB || document.hasFocus() || (!!pip && (pipArmed || pip.document.hasFocus()) && autoOK !== false);
     if (conn && conn.open && r !== lastReady) { lastReady = r; conn.send({ t: 'ready', v: r }); }
   };
 
@@ -417,7 +444,7 @@ function startComputer() {
     body.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
     D.addEventListener('pointerdown', () => { pipArmed = true; failNote = ''; pushReady(); }, true);
     pip.addEventListener('focus', () => { pipArmed = true; focusChanged(); });
-    pip.addEventListener('blur', () => { settlePrep(); pipArmed = false; focusChanged(); });
+    pip.addEventListener('blur', () => { settleFinal(); pipArmed = false; focusChanged(); });
     pip.addEventListener('resize', () => compact && renderPip());
     pip.addEventListener('pagehide', () => { pip = null; pipArmed = false; pushReady(); $('pop').textContent = 'Open floating window'; });
     $('pop').textContent = 'Floating window is open';
