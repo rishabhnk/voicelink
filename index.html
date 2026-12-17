@@ -72,6 +72,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:0;box-sh
 .floatcard{display:flex;gap:24px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--hair);border-radius:24px;padding:24px 26px;box-shadow:var(--shadow)}
 .floatcard>div{flex:1 1 300px}
 .floatcard p{color:var(--mute);font-size:15px}
+.floatcard .note{margin-top:8px;color:var(--orange);font-size:14px}
 #draft{min-height:26px;color:var(--blue);font-weight:500;margin:28px 4px 8px;transition:opacity .3s}
 textarea{width:100%;font-family:inherit;font-size:19px;line-height:1.5;letter-spacing:-.015em;border:1px solid var(--hair);border-radius:22px;padding:20px 22px;background:var(--card);color:var(--ink);resize:vertical;transition:box-shadow .3s}
 textarea::placeholder{color:var(--mute)}
@@ -206,6 +207,13 @@ if (isPhone) startPhone(joinCode); else startComputer();
 function startComputer() {
   $('role').textContent = 'Computer';
   document.querySelectorAll('.pk').forEach(e => e.textContent = PK);
+  // Only Chrome and Edge can keep a window on top of other programs.
+  if (!window.documentPictureInPicture) {
+    const n = document.createElement('p');
+    n.className = 'note';
+    n.textContent = "In this browser the window won't stay on top of other programs. For that, use Chrome or Edge.";
+    document.querySelector('.floatcard > div').append(n);
+  }
   const code = newCode();
   $('code').textContent = code;
   const url = location.href.split('#')[0] + '#join=' + code;
@@ -305,7 +313,7 @@ function startComputer() {
   function onWords(v) {
     add(v); last = v; draft = '';
     // With a prepared copy, wait until you've been quiet a moment so the whole thing is copied.
-    if (prep) { render(); clearTimeout(quietT); quietT = setTimeout(settlePrep, 2500); }
+    if (prep) { render(); clearTimeout(quietT); quietT = setTimeout(settlePrep, 400); } // the phone already waited for quiet
     else autoCopy();
   }
   async function copyNow(win) {
@@ -452,7 +460,7 @@ function startPhone(code) {
   const open = () => conn && conn.open;
   const send = o => open() && conn.send(o);
   const msg = $('msg');
-  const PAUSE = 2000;
+  const PAUSE = 1200; // quiet this long (ms) and your words send themselves
 
   // ready: a computer window is active, so words copy themselves.
   // sentUpTo: only the new part is sent. The text box isn't cleared while you may still be
