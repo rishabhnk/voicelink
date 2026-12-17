@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="VoiceLink">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>VoiceLink</title>
@@ -87,6 +92,8 @@ textarea::placeholder{color:var(--mute)}
 .join{display:flex;flex-direction:column;gap:12px;margin-top:32px}
 .join input{font-family:inherit;font-size:30px;font-weight:600;letter-spacing:.2em;text-align:center;text-transform:uppercase;padding:16px;border-radius:18px;border:1px solid var(--hair);background:var(--card);color:var(--ink)}
 .join button{min-height:56px}
+.scanbtn{width:100%;min-height:56px;margin-top:12px}
+#cam{width:100%;aspect-ratio:1;object-fit:cover;border-radius:24px;margin-top:16px;background:#000}
 .ready{display:flex;align-items:center;gap:10px;border-radius:16px;padding:12px 16px;margin-bottom:14px;font-weight:500;font-size:15px;background:var(--soft);transition:color .4s}
 .ready::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--orange);transition:background .4s}
 .ready.yes::before{background:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 22%,transparent)}
@@ -181,6 +188,9 @@ textarea::placeholder{color:var(--mute)}
       <input id="joinCode" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="CODE" aria-label="Pairing code">
       <button>Connect</button>
     </form>
+    <button id="scan" class="ghost scanbtn" hidden>Scan the code</button>
+    <video id="cam" playsinline muted hidden></video>
+    <p class="hint" id="scanhint" hidden></p>
   </section>
 
   <!-- PHONE: dictate -->
@@ -2525,6 +2535,7 @@ const PK = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '
 const isPhone = !!joinCode || /^#phone$/.test(location.hash) || (matchMedia('(pointer:coarse)').matches && innerWidth < 760);
 
 if (isPhone) startPhone(joinCode); else startComputer();
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 /* ---------------- COMPUTER ---------------- */
 function startComputer() {
@@ -2841,6 +2852,35 @@ function startComputer() {
 }
 
 /* ---------------- PHONE ---------------- */
+// Scan the computer's code from inside VoiceLink (Android Chrome and others that can read QR codes).
+function setupScan() {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices) return;
+  const btn = $('scan'), cam = $('cam'), hint = $('scanhint');
+  let stream = null, timer;
+  const stop = () => { clearTimeout(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; cam.hidden = true; hint.hidden = true; btn.textContent = 'Scan the code'; };
+  btn.hidden = false;
+  btn.onclick = async () => {
+    if (stream) return stop();
+    let det;
+    try {
+      det = new BarcodeDetector({ formats: ['qr_code'] });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    } catch { stop(); hint.hidden = false; hint.textContent = 'Couldn\'t open the camera. Type the code instead.'; return; }
+    cam.srcObject = stream; cam.hidden = false; cam.play().catch(() => {}); // don't wait: some cameras are slow to start
+    btn.textContent = 'Cancel'; hint.hidden = false; hint.textContent = 'Point your camera at the code on the computer.';
+    const look = async () => {
+      if (!stream) return;
+      try {
+        for (const r of await det.detect(cam)) {
+          const m = /#join=([A-Z0-9]{6})/i.exec(r.rawValue || '');
+          if (m) { const c = m[1].toUpperCase(); stop(); location.hash = 'join=' + c; return startPhone(c); }
+        }
+      } catch {}
+      timer = setTimeout(look, 200);
+    };
+    look();
+  };
+}
 function startPhone(code) {
   $('role').textContent = 'Phone';
   if (!code) {
@@ -2850,6 +2890,7 @@ function startPhone(code) {
       const c = $('joinCode').value.trim().toUpperCase();
       if (/^[A-Z0-9]{6}$/.test(c)) { location.hash = 'join=' + c; startPhone(c); }
     };
+    setupScan();
     return;
   }
   show('phone'); status('Connecting…');
