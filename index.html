@@ -95,20 +95,23 @@ textarea::placeholder{color:var(--mute)}
 .pip{position:relative}
 .pip .bar{align-items:center}
 .pip .bar #pst{margin-left:auto}
-.pip .seg{display:flex;gap:2px;background:var(--soft);border-radius:99px;padding:2px;flex:none}
-.pip .seg button{min-height:22px;padding:0 9px;font-size:11px;font-weight:500;background:transparent;color:var(--mute);border-radius:99px}
-.pip .seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.15)}
-.pip.status{flex-direction:row;align-items:center;gap:6px;padding:0 6px}
-.pip.status .txt,.pip.status .bar b,.pip.status #pst{display:none}
-.pip.status .bar{order:2;padding:0}
-.pip.status .foot{flex:1;margin:0;padding:8px 10px;font-size:12px;border-radius:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pip .foot[draggable=true]{cursor:grab}
-.pip.compact .bar{position:absolute;top:8px;right:8px;padding:0}
-.pip.compact .bar b,.pip.compact #pst{display:none}
-.pip.compact .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 150px 4px 14px;font-size:15px}
+.pip.compact .bar{display:none}
+.pip.mini{flex-direction:row;align-items:stretch;padding:4px}
+.pip.mini .bar,.pip.mini .txt{display:none}
+.pip.mini .foot{flex:1;margin:0;padding:0 12px;display:flex;align-items:center;justify-content:center;gap:6px;border-radius:99px;font-size:13px;white-space:nowrap;overflow:hidden}
+.pip .foot svg{display:none;flex:none;width:15px;height:15px}
+.pip.mini .foot svg{display:block}
+.pip .foot.warn{background:var(--orange);color:#1d1d1f}
+.pip .foot[draggable=true]{cursor:grab}
+.pip.compact .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:10px 14px 4px;font-size:15px}
 .pip.compact .foot{margin:0 8px 8px;padding:6px 10px;font-size:12px;border-radius:10px}
 .pip .txt[draggable=true]{cursor:grab}
 .pip .txt[draggable=true]:active{cursor:grabbing}
+.viewpick{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:18px;font-size:15px;color:var(--mute)}
+.seg{display:flex;gap:2px;background:var(--soft);border-radius:99px;padding:3px}
+.seg button{min-height:36px;padding:0 14px;font-size:15px;background:transparent;color:var(--mute);border-radius:99px}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.15)}
 .hint{font-size:14px;color:var(--mute);margin-top:18px;text-align:center}
 
 /* toast */
@@ -156,7 +159,7 @@ textarea::placeholder{color:var(--mute)}
     <div class="floatcard">
       <div>
         <h2>Floating window</h2>
-        <p>Stays on top of every program. Drag your words straight into any box. Or click it before you talk, and they copy themselves, so you just press <span class="pk">Ctrl+V</span>. It clears after you paste, ready for the next dictation.</p>
+        <p>A small button that stays on top of every program. Click it before you speak, and your words copy themselves; then press <span class="pk">Ctrl+V</span>. You can also drag it into a box. Change how it looks from your phone.</p>
       </div>
       <button id="pop">Open floating window</button>
     </div>
@@ -185,6 +188,10 @@ textarea::placeholder{color:var(--mute)}
     <div id="ready" class="ready no"></div>
     <textarea id="msg" placeholder="Tap here, then tap the microphone on your keyboard and speak."></textarea>
     <div class="row"><button id="pclear" class="ghost">Clear</button></div>
+    <div class="viewpick">
+      <span>Computer window</span>
+      <div class="seg" id="vseg" role="group" aria-label="Computer window"><button data-v="mini">Button</button><button data-v="line">Line</button><button data-v="full">Text</button></div>
+    </div>
     <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation. Tap Clear to start over.</p>
   </section>
 </main>
@@ -248,6 +255,7 @@ function startComputer() {
       if (d.t === 'draft') { draft = d.v || ''; if (draft && prep) clearTimeout(quietT); }
       if (d.t === 'send') onWords(d.v);
       if (d.t === 'clear') { clearBlock('clear'); toast('Cleared from phone'); }
+      if (d.t === 'view' && SIZE[d.v] && d.v !== view) setView(d.v);
       render();
     });
     c.on('close', () => { status('Phone disconnected'); conn = null; render(); });
@@ -372,23 +380,24 @@ function startComputer() {
   }
   out.addEventListener('input', () => { block = out.value; inClip = false; renderPip(); });
 
+  const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
   // What the floating window (and the phone) should say right now.
   function state() {
     return failNote ? 'error' : draft ? 'listening' : block && inClip ? 'copied' :
       block && prepB && !prep ? 'final' : block && prep ? 'waiting' : block ? 'uncopied' :
       prep ? 'armed' : autoOK === false ? 'readyManual' : 'ready';
   }
-  // [long text, short text, colour]
+  // [long text, short text, colour, the button's words]
   const SAY = {
-    error:       [() => failNote, () => 'Copy blocked — press Ctrl+C', ''],
-    listening:   [() => 'Listening…', () => 'Listening…', 'live'],
-    copied:      [() => 'Copied ✓ — press ' + PK + ', or drag the text into your box', () => 'Copied ✓ — ' + PK + ' or drag', ''],
-    final:       [() => 'New words are copied when you click into your box', () => 'New words copy when you leave', ''],
-    waiting:     [() => 'Got it — copies itself when you stop talking', () => 'Copies when you stop talking', 'live'],
-    uncopied:    [() => 'Drag the text into your box, or click to copy', () => 'Drag it, or click to copy', ''],
-    armed:       [() => 'Ready — speak now, it will copy itself', () => 'Ready — speak now', 'idle'],
-    readyManual: [() => 'Ready for the next dictation — speak, then drag the words or click to copy', () => 'Ready — speak, then drag or click', 'idle'],
-    ready:       [() => 'Ready for the next dictation — click here before you speak', () => 'Click here, then speak', 'idle'],
+    error:       [() => failNote, () => 'Copy blocked — press Ctrl+C', 'warn', 'Click to copy'],
+    listening:   [() => 'Listening…', () => 'Listening…', 'live', 'Listening…'],
+    copied:      [() => 'Copied ✓ — press ' + PK + ', or drag the text into your box', () => 'Copied ✓ — ' + PK + ' or drag', '', 'Copied ✓'],
+    final:       [() => 'New words are copied when you click into your box', () => 'New words copy when you leave', 'live', 'Copied ✓ +'],
+    waiting:     [() => 'Got it — copies itself when you stop talking', () => 'Copies when you stop talking', 'live', 'Got it…'],
+    uncopied:    [() => 'Drag the text into your box, or click to copy', () => 'Drag it, or click to copy', 'warn', 'Click to copy'],
+    armed:       [() => 'Ready — speak now, it will copy itself', () => 'Ready — speak now', 'live', 'Speak now'],
+    readyManual: [() => 'Ready for the next dictation — speak, then drag the words or click to copy', () => 'Ready — speak, then drag or click', 'idle', 'Ready'],
+    ready:       [() => 'Ready for the next dictation — click here before you speak', () => 'Click here, then speak', 'idle', 'Click to start'],
   };
   function renderPip() {
     if (!pip) return;
@@ -408,10 +417,12 @@ function startComputer() {
       el('pdr').textContent = draft;
     }
     // In Status view there's no text to grab, so the status bar itself is the drag handle.
-    el('pbody').draggable = !!block && view !== 'status';
-    el('pfoot').draggable = !!block && view === 'status';
-    const [long, short, cls] = SAY[state()];
-    const f = el('pfoot'); f.textContent = view === 'full' ? long() : short(); f.className = 'foot ' + cls;
+    // In Button view there's no text to grab, so the button itself is the drag handle.
+    el('pbody').draggable = !!block && view !== 'mini';
+    el('pfoot').draggable = !!block && view === 'mini';
+    const [long, short, cls, word] = SAY[state()];
+    const f = el('pfoot'); f.className = 'foot ' + cls; f.title = long();
+    el('plbl').textContent = view === 'mini' ? word : view === 'full' ? long() : short();
     el('pbody').scrollTop = 1e9;
   }
 
@@ -429,13 +440,14 @@ function startComputer() {
     if (conn && conn.open && r !== lastReady) { lastReady = r; conn.send({ t: 'ready', v: r }); }
   };
 
-  // Views: 'full' (all the words), 'line' (one line of the newest words), 'status' (just the status).
+  // Views, chosen on the phone: 'mini' (a small button: symbol + status), 'line' (one line of words), 'full' (all the words).
   // The status always shows. Remembered between visits.
-  const SIZE = { full: 240, line: 92, status: 52 }, W = 380;
-  let view = 'full';
+  const SIZE = { mini: [176, 44], line: [380, 92], full: [380, 240] };
+  let view = 'mini';
   try {
-    view = localStorage.getItem('voicelink-view') || (localStorage.getItem('voicelink-compact') === 'on' ? 'line' : 'full');
-    if (!SIZE[view]) view = 'full';
+    view = localStorage.getItem('voicelink-view') || 'mini';
+    if (view === 'status') view = 'mini';
+    if (!SIZE[view]) view = 'mini';
   } catch {}
   function setView(v) {
     view = v;
@@ -443,15 +455,15 @@ function startComputer() {
     if (!pip) return;
     const D = pip.document;
     D.body.classList.toggle('compact', v === 'line');
-    D.body.classList.toggle('status', v === 'status');
-    D.querySelectorAll('#pseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v));
-    try { pip.resizeBy(0, SIZE[v] - pip.innerHeight); } catch {}
+    D.body.classList.toggle('mini', v === 'mini');
+    // Browsers may only resize the window right after a click; if not, it resizes next time it opens.
+    try { pip.resizeBy(SIZE[v][0] - pip.innerWidth, SIZE[v][1] - pip.innerHeight); } catch {}
     renderPip();
   }
 
   $('pop').onclick = async () => {
     if (pip) { pip.focus(); return; }
-    const w = W, h = SIZE[view];
+    const [w, h] = SIZE[view];
     try {
       pip = window.documentPictureInPicture
         ? await documentPictureInPicture.requestWindow({ width: w, height: h })
@@ -463,9 +475,8 @@ function startComputer() {
     D.head.innerHTML = '<meta charset="utf-8">' + [...document.querySelectorAll('style,link[rel=stylesheet]')].map(n => n.outerHTML).join('');
     D.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
     D.body.className = 'pip';
-    D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span><div class="seg" id="pseg" role="group" aria-label="View"><button data-v="full" title="All the words">Text</button><button data-v="line" title="One line of words">Line</button><button data-v="status" title="Just the status">Status</button></div></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot"></div>';
+    D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot">' + MIC + '<span id="plbl"></span></div>';
     D.body.addEventListener('click', e => { if (e.target.closest('button')) return; if (!block || inClip) newDictation(); else copyNow(pip); });
-    D.querySelectorAll('#pseg button').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); setView(b.dataset.v); }));
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
     for (const h of [D.getElementById('pbody'), D.getElementById('pfoot')]) {
       h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', block); e.dataTransfer.effectAllowed = 'copy'; });
@@ -503,7 +514,7 @@ function startPhone(code) {
   let conn, draftT, pauseT;
   const connect = () => {
     conn = peer.connect(PREFIX + code, { reliable: true });
-    conn.on('open', () => { status('Connected', true); $('msg').focus(); });
+    conn.on('open', () => { status('Connected', true); send({ t: 'view', v: pview }); $('msg').focus(); });
     conn.on('data', d => {
       if (d.t === 'busy') status('Computer already has a phone');
       if (d.t === 'ready') { ready = d.v; renderReady(); }
@@ -560,6 +571,16 @@ function startPhone(code) {
   });
   // Keyboard closed: dictation is over, so send what's left and start fresh.
   msg.addEventListener('blur', () => { clearTimeout(pauseT); autoSend(); msg.value = ''; sentUpTo = 0; });
+  // How the computer's floating window looks, picked here so the computer needs no controls.
+  let pview = 'mini';
+  try { pview = localStorage.getItem('voicelink-pview') || 'mini'; } catch {}
+  const showView = () => document.querySelectorAll('#vseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === pview));
+  document.querySelectorAll('#vseg button').forEach(b => b.onclick = () => {
+    pview = b.dataset.v; showView(); send({ t: 'view', v: pview });
+    try { localStorage.setItem('voicelink-pview', pview); } catch {}
+  });
+  showView();
+
   // Start over: wipe what you said here and on the computer.
   $('pclear').onclick = () => {
     clearTimeout(pauseT); clearTimeout(draftT);
