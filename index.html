@@ -170,7 +170,7 @@ textarea::placeholder{color:var(--mute)}
     <div class="floatcard">
       <div>
         <h2>Floating window</h2>
-        <p>A small button that stays on top of every program. Click it before you speak, and your words copy themselves; then press <span class="pk">Ctrl+V</span>. You can also drag it into a box. Change how it looks from your phone.</p>
+        <p>A small button that stays on top of every program. Speak on your phone, then click it: your words copy and your phone clears. Paste with <span class="pk">Ctrl+V</span> or right-click › Paste. You can also drag it into a box. Change how it looks from your phone.</p>
       </div>
       <button id="pop">Open floating window</button>
     </div>
@@ -181,7 +181,7 @@ textarea::placeholder{color:var(--mute)}
       <button id="clear" class="ghost">Clear</button>
       <button id="end" class="ghost">New session</button>
     </div>
-    <p class="fine">Text clears itself after you paste, and stays on your clipboard in case you need it again.</p>
+    <p class="fine">Each click copies what you said since the last one. It stays on your clipboard in case you need it again.</p>
   </section>
 
   <!-- PHONE: enter code -->
@@ -206,7 +206,7 @@ textarea::placeholder{color:var(--mute)}
       <span>Computer window</span>
       <div class="seg" id="vseg" role="group" aria-label="Computer window"><button data-v="mini">Button</button><button data-v="line">Line</button><button data-v="full">Text</button></div>
     </div>
-    <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation. Tap Clear to start over.</p>
+    <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. When you're done, click the floating window on the computer: it copies your words and this clears for the next dictation. Tap Clear to start over.</p>
   </section>
   <!-- PHONE: a quiet way to install VoiceLink as an app -->
   <div class="getapp" id="getapp" hidden>
@@ -2598,12 +2598,10 @@ function startComputer() {
   $('qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
   show('pairView');
 
-  // block: words received but not pasted yet. inClip: block is on the clipboard right now.
-  // Once it has been copied and you leave our windows (to paste), or you drag it out, it clears.
-  let peer, conn, pip = null, last = '', block = '', inClip = false, draft = '', failNote = '';
-  // pipArmed: you clicked the floating window and haven't left it. Chrome's focus report for the
-  // floating window isn't reliable on every system, so a click counts as "active" on its own.
-  let pipArmed = false;
+  // block: words received and not copied yet. draft: words still arriving (not sent yet).
+  // copied: the last words you copied, so the window can say so and you can still drag them.
+  // You dictate, then click the floating window: it copies everything and the phone clears.
+  let peer, conn, pip = null, block = '', draft = '', copied = '', failNote = '';
   const out = $('out');
 
   peer = new Peer(PREFIX + code, { config: ICE });
@@ -2613,9 +2611,9 @@ function startComputer() {
   peer.on('connection', c => {
     if (conn && conn.open) { c.on('open', () => { c.send({ t: 'busy' }); setTimeout(() => c.close(), 300); }); return; }
     conn = c;
-    c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastReady = null; lastState = null; pushReady(); pushState(); });
+    c.on('open', () => { status('Phone connected', true); show('recvView'); toast('Phone connected'); lastState = null; pushState(); });
     c.on('data', d => {
-      if (d.t === 'draft') { draft = d.v || ''; if (draft && prep) clearTimeout(quietT); }
+      if (d.t === 'draft') { draft = d.v || ''; if (draft) failNote = ''; }
       if (d.t === 'send') onWords(d.v);
       if (d.t === 'clear') { clearBlock('clear'); toast('Cleared from phone'); }
       if (d.t === 'view' && SIZE[d.v] && d.v !== view) setView(d.v);
@@ -2625,19 +2623,17 @@ function startComputer() {
     c.on('close', () => { status('Waiting for phone'); conn = null; draft = ''; render(); show('pairView'); toast('Phone disconnected'); });
   });
 
-  // awayCopied: a part was copied while you're in another program, waiting for your paste.
-  // lastPart: that part, so you can still drag it into a box instead of pressing paste.
-  let awayCopied = false, lastPart = '';
-  const dragText = () => block || (awayCopied ? lastPart : '');
-  const add = v => { awayCopied = false; block += (block && !/\s$/.test(block) ? ' ' : '') + v; inClip = false; failNote = ''; };
-  // why: 'pasted' (you left to paste, or dragged it out) or 'clear' (a button). The phone clears too.
+  const all = () => (block + (draft ? (block ? ' ' : '') + draft : '')).trim();
+  const dragText = () => all() || copied;
+  const add = v => { block += (block && !/\s$/.test(block) ? ' ' : '') + v; failNote = ''; };
+  // Clear everything here, and tell the phone to clear too.
+  // why: 'copied' (you clicked to copy), 'pasted' (you dragged it out) or 'clear' (a button).
   const clearBlock = (why = 'clear') => {
-    block = ''; inClip = false; last = ''; failNote = ''; draft = ''; awayCopied = false; clearTimeout(quietT); render();
+    block = ''; draft = ''; failNote = ''; if (why === 'clear') copied = ''; render();
     if (conn && conn.open) conn.send({ t: 'cleared', why });
   };
-  const active = () => pip && (pipArmed || pip.document.hasFocus()) ? pip : document.hasFocus() ? window : null;
 
-  // Browsers only let a page write the clipboard while one of its windows is the active window.
+  // Browsers only let a page write the clipboard during a click in one of its windows.
   const writeClip = async (win, text) => {
     try { await win.navigator.clipboard.writeText(text); return true; } catch {}
     try {
@@ -2646,149 +2642,36 @@ function startComputer() {
       const ok = D.execCommand('copy'); ta.remove(); return ok;
     } catch { return false; }
   };
-  // Plain automatic copy. It works where Chrome lets a window copy on its own (the main VoiceLink
-  // tab, or a floating window on some systems). Failing is fine: the prepared copy below covers it.
-  async function autoCopy() {
-    if (!block) return false;
-    const win = active() || pip, text = block;
-    const ok = !!win && await writeClip(win, text);
-    if (ok && block === text) { inClip = true; failNote = ''; }
-    if (!ok && pipArmed && !prep && !prepB) { pipArmed = false; pushReady(); }
-    render();
-    return ok;
-  }
-
-  // Prepared copies. Browsers only let the floating window copy during a click, so the click
-  // before you speak starts two copies right away and the words are filled in later:
-  //   prep  (quick): filled in when you pause, so it's ready fast.
-  //   prepB (final): filled in when you leave the window to paste, with everything said by then,
-  //                  so words added after the quick copy are included. Browsers may refuse this
-  //                  second copy; then everything works as with the quick copy alone.
-  // autoOK: false once the browser has refused prepared copies altogether.
-  // more: spare prepared copies, so a third or fourth sentence can copy itself while you're away.
-  let prep = null, prepB = null, more = [], autoOK = null, quietT;
-  const nextSpare = () => more.shift() || null;
-  function startWrite(kind) {
-    let resolve, reject;
-    const words = new Promise((y, n) => { resolve = y; reject = n; });
-    const me = { kind, resolve, reject, text: undefined };
-    pip.navigator.clipboard.write([new pip.ClipboardItem({ 'text/plain': words })]).then(() => {
-      autoOK = true;
-      // Line up another copy for words you add next (refused in some browsers; then a click copies).
-      if (!prep && !prepB && pip) prepB = startWrite('final');
-      if (me.text !== undefined && block === me.text) {
-        inClip = true; failNote = '';
-        // Copied while you're in another program: you'll paste it where you are, so it counts as
-        // pasted. The next words start fresh, and the next Ctrl+V adds just those.
-        if (!active()) { clearBlock('copied'); awayCopied = true; lastPart = me.text; render(); pushReady(); return; } // the phone keeps its words
-        if (me.kind === 'quick') toast('Copied — press ' + PK);
-      }
-      render(); pushReady();
-    }).catch(() => {
-      if (prep === me) {
-        prep = null;
-        // Refused before any words: let the second copy take over the quick job.
-        if (me.text === undefined && prepB) { prep = prepB; prepB = nextSpare(); prep.kind = 'quick'; }
-      }
-      if (prepB === me) prepB = nextSpare();
-      more = more.filter(x => x !== me);
-      if (!prep && !prepB && me.text === undefined && autoOK === null) autoOK = false;
-      if (me.manual && me.text !== undefined) failNote = 'Copy blocked — select the text and press Ctrl+C';
-      render(); pushReady();
-    });
-    return me;
-  }
-  function prepareCopy() {
-    if (prep || !pip || !pip.ClipboardItem) return;
-    for (const p of [prepB, ...more]) if (p) p.reject(new Error('replaced'));
-    prep = startWrite('quick');
-    prepB = startWrite('final');
-    more = [startWrite('final'), startWrite('final'), startWrite('final')];
-    render(); pushReady();
-  }
-  const fill = me => { me.text = block; me.resolve(new Blob([block], { type: 'text/plain' })); };
-  // Fill in the quick copy with everything said so far.
-  function settlePrep() {
-    clearTimeout(quietT);
-    if (!prep || !block) return;
-    const me = prep; prep = null; fill(me);
-  }
-  // You left the window (to paste): fill in the final copy, unless nothing changed since the quick one.
-  function settleFinal() {
-    settlePrep();
-    if (!prepB || !block || inClip) return;
-    const me = prepB; prepB = nextSpare(); fill(me);
-  }
-  // A click on the floating window when it's empty, or when its text was already copied,
-  // starts the next dictation: the old text goes, and new prepared copies start.
-  function newDictation() {
-    if (block) {
-      block = ''; inClip = false; last = ''; failNote = '';
-      if (conn && conn.open) conn.send({ t: 'cleared', why: 'new' });
-    }
-    prepareCopy(); render();
-  }
-  // Copy the words with whichever prepared copy is left: the first one, or the one lined up after it.
-  function settleNext() {
-    if (prep) return settlePrep();
-    if (!prepB || !block || inClip) return;
-    const me = prepB; prepB = nextSpare(); me.kind = 'quick'; fill(me);
-  }
-  // Copy what's held right now, from a click, and line up the next copy for words you add.
-  function clickCopy() {
-    if (!pip || !pip.ClipboardItem) return copyNow(pip);
-    clearTimeout(quietT);
-    for (const p of [prep, prepB, ...more]) if (p) p.reject(new Error('replaced'));
-    prep = prepB = null; more = [];
-    const me = startWrite('quick'); me.manual = true; fill(me);
-  }
-  function onWords(v) {
-    add(v); last = v; draft = '';
-    // With a prepared copy, wait until you've been quiet a moment so the whole thing is copied.
-    if (prep || prepB) { render(); clearTimeout(quietT); quietT = setTimeout(settleNext, 400); } // the phone already waited for quiet
-    else autoCopy();
-  }
+  // Your click: copy everything said so far (words still arriving included), then clear the phone
+  // so it's ready for the next dictation.
   async function copyNow(win) {
-    if (!block) return render();
-    if (await writeClip(win, block)) { inClip = true; failNote = ''; toast('Copied — press ' + PK); }
-    else failNote = 'Copy blocked — select the text and press Ctrl+C';
-    render();
+    const text = all();
+    if (!text) { if (!copied) toast('Speak into your phone first'); return render(); }
+    if (await writeClip(win, text)) {
+      copied = text; clearBlock('copied'); toast('Copied — press ' + PK + ' or right-click › Paste');
+    } else { failNote = 'Copy blocked — select the text and press Ctrl+C'; render(); }
   }
-  // Leaving our windows after a copy means you went to paste: clear for the next dictation.
-  // Short delay: clicking between our two windows fires blur on one just before focus on the other.
-  let leaveT;
-  const focusChanged = () => { clearTimeout(leaveT); leaveT = setTimeout(() => {
-    if (!active() && inClip) clearBlock('pasted'); else render();
-    pushReady();
-  }, 120); };
-  addEventListener('focus', () => { if (pipArmed && !(pip && pip.document.hasFocus())) pipArmed = false; focusChanged(); });
-  addEventListener('blur', focusChanged);
+  function onWords(v) { add(v); draft = ''; render(); }
 
   function render() {
     if (document.activeElement !== out) out.value = block;
     $('draft').textContent = draft ? '… ' + draft : '';
     renderPip(); pushState();
   }
-  out.addEventListener('input', () => { block = out.value; inClip = false; renderPip(); });
+  out.addEventListener('input', () => { block = out.value; renderPip(); });
 
   const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
   // What the floating window (and the phone) should say right now.
   function state() {
-    return failNote ? 'error' : draft ? 'listening' : (block && inClip) || (!block && awayCopied) ? 'copied' :
-      block && prepB && !prep ? 'final' : block && prep ? 'waiting' : block ? 'uncopied' :
-      prep ? 'armed' : autoOK === false ? 'readyManual' : 'ready';
+    return failNote ? 'error' : draft ? 'listening' : block ? 'uncopied' : copied ? 'copied' : 'ready';
   }
   // [long text, short text, colour, the button's words]
   const SAY = {
-    error:       [() => failNote, () => 'Copy blocked — press Ctrl+C', 'warn', 'Click to copy'],
-    listening:   [() => 'Listening…', () => 'Listening…', 'live', 'Listening…'],
-    copied:      [() => 'Copied ✓ — press ' + PK + ', or drag the text into your box', () => 'Copied ✓ — ' + PK + ' or drag', '', 'Copied ✓'],
-    final:       [() => 'New words — copies everything again when you stop talking', () => 'Copies again when you stop', 'live', 'Got it…'],
-    waiting:     [() => 'Got it — copies itself when you stop talking', () => 'Copies when you stop talking', 'live', 'Got it…'],
-    uncopied:    [() => 'Drag the text into your box, or click to copy', () => 'Drag it, or click to copy', 'warn', 'Click to copy'],
-    armed:       [() => 'Ready — speak now, it will copy itself', () => 'Ready — speak now', 'live', 'Speak now'],
-    readyManual: [() => 'Ready for the next dictation — speak, then drag the words or click to copy', () => 'Ready — speak, then drag or click', 'idle', 'Ready'],
-    ready:       [() => 'Ready for the next dictation — click here before you speak', () => 'Click here, then speak', 'idle', 'Click to start'],
+    error:    [() => failNote, () => 'Copy blocked — press Ctrl+C', 'warn', 'Click to copy'],
+    listening:[() => 'Listening… click here when you\'re done to copy', () => 'Listening…', 'live', 'Listening…'],
+    uncopied: [() => 'Click here to copy, then paste with ' + PK + ' or right-click › Paste', () => 'Click to copy', 'live', 'Click to copy'],
+    copied:   [() => 'Copied ✓ — paste with ' + PK + ' or right-click › Paste', () => 'Copied ✓ — ' + PK + ' to paste', '', 'Copied ✓'],
+    ready:    [() => 'Speak into your phone, then click here to copy', () => 'Speak, then click to copy', 'idle', 'Ready'],
   };
   function renderPip() {
     if (!pip) return;
@@ -2803,7 +2686,7 @@ function startComputer() {
       el('ptxt').className = t ? '' : 'done';
       el('pdr').textContent = '';
     } else {
-      el('ptxt').textContent = block || (draft ? '' : 'Talk into your phone.');
+      el('ptxt').textContent = block || (draft ? '' : copied || 'Talk into your phone.');
       el('ptxt').className = block ? '' : 'done';
       el('pdr').textContent = draft;
     }
@@ -2823,13 +2706,6 @@ function startComputer() {
     const st = state();
     if (conn && conn.open && st !== lastState) { lastState = st; conn.send({ t: 'state', v: st }); }
   }
-
-  // Tell the phone whether words would copy themselves right now.
-  let lastReady = null;
-  const pushReady = () => {
-    const r = !!prep || !!prepB || document.hasFocus() || (!!pip && (pipArmed || pip.document.hasFocus()) && autoOK !== false);
-    if (conn && conn.open && r !== lastReady) { lastReady = r; conn.send({ t: 'ready', v: r }); }
-  };
 
   // Views, chosen on the phone: 'mini' (a small button: symbol + status), 'line' (one line of words), 'full' (all the words).
   // The status always shows. Remembered between visits.
@@ -2867,22 +2743,15 @@ function startComputer() {
     D.documentElement.setAttribute('data-theme', document.documentElement.getAttribute('data-theme') || '');
     D.body.className = 'pip';
     D.body.innerHTML = '<div class="bar"><b>VoiceLink</b><span id="pst"></span></div><div class="txt" id="pbody"><span id="ptxt"></span> <span class="dr" id="pdr"></span></div><div class="foot" id="pfoot">' + MIC + '<span id="plbl"></span></div>';
-    // A click never throws away words you haven't pasted: with nothing held it starts fresh;
-    // with words already copied it gets ready to add to them; otherwise it copies them now.
-    D.body.addEventListener('click', e => {
-      if (e.target.closest('button')) return;
-      if (!block) newDictation(); else if (inClip) prepareCopy(); else clickCopy();
-    });
+    // A click copies everything and clears the phone, ready for the next dictation.
+    D.body.addEventListener('click', e => { if (!e.target.closest('button')) copyNow(pip); });
     // Drag to paste: drop the words straight into any box. A drop that lands clears them.
     for (const h of [D.getElementById('pbody'), D.getElementById('pfoot')]) {
       h.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', dragText()); e.dataTransfer.effectAllowed = 'copy'; });
-      h.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none') clearBlock('pasted'); });
+      h.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none' && all()) { copied = all(); clearBlock('pasted'); } });
     }
-    D.addEventListener('pointerdown', () => { pipArmed = true; failNote = ''; pushReady(); }, true);
-    pip.addEventListener('focus', () => { pipArmed = true; focusChanged(); });
-    pip.addEventListener('blur', () => { settleFinal(); pipArmed = false; focusChanged(); });
     pip.addEventListener('resize', () => view === 'line' && renderPip());
-    pip.addEventListener('pagehide', () => { pip = null; pipArmed = false; pushReady(); $('pop').textContent = 'Open floating window'; });
+    pip.addEventListener('pagehide', () => { pip = null; $('pop').textContent = 'Open floating window'; });
     $('pop').textContent = 'Floating window is open';
     setView(view);
   };
@@ -2950,11 +2819,10 @@ function startPhone(code) {
     conn.on('data', d => {
       if (d.t === 'busy') status('Computer already has a phone');
       if (d.t === 'new') restart();
-      if (d.t === 'ready') { ready = d.v; renderReady(); }
       if (d.t === 'state') { cstate = d.v; renderReady(); }
       if (d.t === 'cleared') onCleared(d.why);
     });
-    conn.on('close', () => { status('Disconnected — tap New session'); ready = false; renderReady(); });
+    conn.on('close', () => { status('Disconnected — tap New session'); cstate = ''; renderReady(); });
   };
   peer.on('open', connect);
   peer.on('error', e => status(e.type === 'peer-unavailable' ? 'Code not found — check the computer' : 'Error: ' + e.type));
@@ -2963,34 +2831,34 @@ function startPhone(code) {
   const msg = $('msg');
   const PAUSE = 1200; // quiet this long (ms) and your words send themselves
 
-  // ready: a computer window is active, so words copy themselves.
   // sentUpTo: only the new part is sent. The text box isn't cleared while you may still be
   // dictating, because clearing it mid-dictation confuses the phone's keyboard.
-  let ready = false, sentUpTo = 0, clearLater = false, cstate = '';
+  let sentUpTo = 0, clearLater = false, cstate = '';
   const unsent = () => msg.value.slice(sentUpTo);
 
   // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
   // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
   // so nothing you're saying is lost.
   function onCleared(why) {
-    // A part was copied while you're in another program: keep talking, your words stay here.
-    if (why === 'copied') { cstate = 'copiedAway'; renderReady(); return; }
+    // You clicked to copy on the computer: it took everything, words still arriving included,
+    // so clear it all here, ready for the next dictation.
+    if (why === 'copied') {
+      clearTimeout(pauseT); clearTimeout(draftT); msg.value = ''; sentUpTo = 0; clearLater = false;
+      return toast('Copied on the computer — ready for the next one');
+    }
     if (unsent().trim()) { clearLater = true; return; }
     clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
     toast(why === 'pasted' ? 'Pasted — ready for the next one' : why === 'new' ? 'Ready for the next one' : 'Cleared');
   }
   // The computer's copy status, when there's something to say; otherwise whether it's ready.
   const COPY = {
-    copied:   ['yes',  'Copied ✓ Paste it now.'],
-    copiedAway: ['yes', 'Copied ✓ Paste on the computer, or keep talking.'],
-    final:    ['info', 'New words: everything copies again when you pause.'],
-    uncopied: ['no',   'Not copied yet: click the floating window, or drag the words.'],
-    armed:    ['yes',  'Computer ready: speak now, it copies itself.'],
+    copied:   ['yes',  'Copied ✓ Paste it on the computer.'],
+    uncopied: ['info', 'When you\'re done, click the floating window to copy.'],
+    listening:['info', 'When you\'re done, click the floating window to copy.'],
+    error:    ['no',   'The computer couldn\'t copy. Click the floating window again.'],
   };
   function renderReady() {
-    const [cls, txt] = COPY[cstate] || (ready
-      ? ['yes', 'Computer ready: your words copy themselves.']
-      : ['info', 'Your words go to the floating window. Drag them into your box.']);
+    const [cls, txt] = COPY[cstate] || ['info', 'Speak, then click the floating window on the computer to copy.'];
     const r = $('ready'); r.className = 'ready ' + cls; r.textContent = txt;
   }
   function autoSend() {
