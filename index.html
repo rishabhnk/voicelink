@@ -89,16 +89,8 @@ textarea::placeholder{color:var(--mute)}
 .ready{display:flex;align-items:center;gap:10px;border-radius:16px;padding:12px 16px;margin-bottom:14px;font-weight:500;font-size:15px;background:var(--soft);transition:color .4s}
 .ready::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--orange);transition:background .4s}
 .ready.yes::before{background:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 22%,transparent)}
-#phone textarea{min-height:40vh;font-size:21px;border-radius:26px}
-#phone .row button{min-height:56px}
-#send{min-height:62px!important;font-size:19px;font-weight:600}
-#send.held{background:var(--ink);color:var(--bg)}
+#phone textarea{min-height:56vh;font-size:21px;border-radius:26px}
 .ready.info::before{background:var(--blue)}
-.switch{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 4px 14px;font-size:16px;cursor:pointer}
-.switch input{appearance:none;-webkit-appearance:none;flex:none;width:51px;height:31px;border-radius:99px;background:light-dark(#e9e9eb,#39393d);position:relative;cursor:pointer;transition:background .3s var(--ease);margin:0}
-.switch input::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.15);transition:transform .3s var(--ease)}
-.switch input:checked{background:var(--green)}
-.switch input:checked::after{transform:translateX(20px)}
 .pip{position:relative}
 .pip .bar{align-items:center}
 .pip .bar #pst{margin-left:auto}
@@ -183,16 +175,8 @@ textarea::placeholder{color:var(--mute)}
   <!-- PHONE: dictate -->
   <section id="phone" hidden>
     <div id="ready" class="ready no"></div>
-    <label class="switch"><span>Send when I pause</span><input type="checkbox" id="auto" role="switch" checked></label>
     <textarea id="msg" placeholder="Tap here, then tap the microphone on your keyboard and speak."></textarea>
-    <div class="row">
-      <button id="send">Done</button>
-    </div>
-    <div class="row">
-      <button id="nl" class="ghost">New line</button>
-      <button id="undo" class="ghost">Undo last</button>
-    </div>
-    <p class="hint">Your words appear on the computer as you speak, and send themselves when you pause. Tap Done to start a fresh note.</p>
+    <p class="hint">Your words appear on the computer as you speak and send themselves when you pause. After you paste on the computer, this clears for the next dictation.</p>
   </section>
 </main>
 <div id="toast"></div>
@@ -244,11 +228,6 @@ function startComputer() {
     c.on('data', d => {
       if (d.t === 'draft') draft = d.v || '';
       if (d.t === 'send') { add(d.v); last = d.v; draft = ''; autoCopy(); }
-      if (d.t === 'nl') { block += '\n'; inClip = false; autoCopy(); }
-      if (d.t === 'undo' && last) {
-        if (block.endsWith(last)) { block = block.slice(0, -last.length).replace(/ $/, ''); inClip = false; autoCopy(); toast('Last message removed'); }
-        last = '';
-      }
       render();
     });
     c.on('close', () => { status('Phone disconnected'); conn = null; render(); });
@@ -415,41 +394,28 @@ function startPhone(code) {
   peer.on('error', e => status(e.type === 'peer-unavailable' ? 'Code not found — check the computer' : 'Error: ' + e.type));
   const open = () => conn && conn.open;
   const send = o => open() && conn.send(o);
-  const msg = $('msg'), autoBox = $('auto');
+  const msg = $('msg');
   const PAUSE = 2000;
 
   // ready: a computer window is active, so words copy themselves.
-  // held: (auto-send off) Done was tapped while the computer wasn't ready; text waits for "Send to computer".
-  // sentUpTo: auto-send sends only the new part. The field isn't cleared while you may still be
+  // sentUpTo: only the new part is sent. The text box isn't cleared while you may still be
   // dictating, because clearing it mid-dictation confuses the phone's keyboard.
-  let ready = false, held = false, sentUpTo = 0, clearLater = false;
+  let ready = false, sentUpTo = 0, clearLater = false;
+  const unsent = () => msg.value.slice(sentUpTo);
+
   // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
   // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
   // so nothing you're saying is lost.
   function onCleared(why) {
     if (unsent().trim()) { clearLater = true; return; }
-    clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; held = false; clearLater = false; renderReady();
+    clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
     toast(why === 'pasted' ? 'Pasted — ready for the next one' : 'Cleared');
   }
-  try { autoBox.checked = localStorage.getItem('voicelink-auto') !== 'off'; } catch { autoBox.checked = true; }
-  const auto = () => autoBox.checked;
-  const unsent = () => msg.value.slice(sentUpTo);
-
   function renderReady() {
-    const b = $('send'), r = $('ready');
-    b.textContent = held ? 'Send to computer' : 'Done';
-    b.className = held ? 'held' : '';
-    let cls, txt;
-    if (auto()) [cls, txt] = ready
+    const [cls, txt] = ready
       ? ['yes', 'Computer ready: your words copy themselves.']
       : ['info', 'Your words go to the floating window. Drag them into your box.'];
-    else if (held) [cls, txt] = ready
-      ? ['yes', 'Computer is ready. Tap Send to computer.']
-      : ['no', 'Saved here. Click the floating window on the computer, then tap Send to computer.'];
-    else [cls, txt] = ready
-      ? ['yes', 'Computer ready: Done will copy it automatically.']
-      : ['no', 'Computer not ready: click the floating window first.'];
-    r.className = 'ready ' + cls; r.textContent = txt;
+    const r = $('ready'); r.className = 'ready ' + cls; r.textContent = txt;
   }
   function autoSend() {
     const v = unsent().trim();
@@ -461,32 +427,11 @@ function startPhone(code) {
   msg.addEventListener('input', () => {
     if (msg.value.length < sentUpTo) sentUpTo = msg.value.length;
     clearTimeout(draftT); draftT = setTimeout(() => send({ t: 'draft', v: unsent().trim() }), 120);
-    if (!msg.value.trim() && held) { held = false; renderReady(); }
-    clearTimeout(pauseT);
-    if (auto()) pauseT = setTimeout(autoSend, PAUSE);
+    clearTimeout(pauseT); pauseT = setTimeout(autoSend, PAUSE);
   });
   // Keyboard closed: dictation is over, so send what's left and start fresh.
-  msg.addEventListener('blur', () => {
-    if (!auto()) return;
-    clearTimeout(pauseT); autoSend(); msg.value = ''; sentUpTo = 0;
-  });
-  autoBox.addEventListener('change', () => {
-    try { localStorage.setItem('voicelink-auto', auto() ? 'on' : 'off'); } catch {}
-    held = false; clearTimeout(pauseT); renderReady();
-  });
-  $('send').onclick = () => {
-    clearTimeout(pauseT);
-    const v = unsent().trim();
-    if (v && !open()) return toast('Not connected');
-    if (v && !auto() && !ready && !held) { held = true; renderReady(); toast('Saved — not sent yet'); return; }
-    if (v) { clearTimeout(draftT); send({ t: 'send', v }); send({ t: 'draft', v: '' }); }
-    msg.value = ''; sentUpTo = 0; held = false; clearLater = false; renderReady();
-    if (v) toast('Sent to computer');
-    msg.focus();
-  };
+  msg.addEventListener('blur', () => { clearTimeout(pauseT); autoSend(); msg.value = ''; sentUpTo = 0; });
   renderReady();
-  $('nl').onclick = () => { autoSend(); send({ t: 'nl' }); toast('New line'); };
-  $('undo').onclick = () => send({ t: 'undo' });
 }
 }
 </script>
