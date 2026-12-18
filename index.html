@@ -2973,8 +2973,9 @@ function startPhone(code) {
     clearTimeout(draftT); draftT = setTimeout(() => send({ t: 'draft', v: unsent().trim() }), 120);
     clearTimeout(pauseT); pauseT = setTimeout(autoSend, PAUSE);
   });
-  // Keyboard closed: dictation is over, so send what's left and start fresh.
-  msg.addEventListener('blur', () => { clearTimeout(pauseT); if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } autoSend(); msg.value = ''; sentUpTo = 0; });
+  // Keyboard closed: send what's left right away, but keep your words here. The box only
+  // clears when the computer copies them (or you tap Clear).
+  msg.addEventListener('blur', () => { clearTimeout(pauseT); if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } autoSend(); });
   // How the computer's floating window looks, picked here so the computer needs no controls.
   let pview = 'mini';
   try { pview = localStorage.getItem('voicelink-pview') || 'mini'; } catch {}
