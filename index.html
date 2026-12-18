@@ -2600,10 +2600,12 @@ function startComputer() {
   $('qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
   show('pairView');
 
-  // block: words received and not copied yet. draft: words still arriving (not sent yet).
+  // block: the phone's box, exactly as it is (not copied yet). draft: no longer used (always empty).
   // copied: the last words you copied, so the window can say so and you can still drag them.
   // You dictate, then click the floating window: it copies everything and the phone clears.
-  let peer, conn, pip = null, block = '', draft = '', copied = '', failNote = '';
+  // live: you're still talking (the phone's box changed in the last moment).
+  // round: counts copies; the phone's text belongs to the current round.
+  let peer, conn, pip = null, block = '', draft = '', live = false, round = 0, copied = '', failNote = '';
   const out = $('out');
 
   peer = new Peer(PREFIX + code, { config: ICE });
@@ -2640,28 +2642,30 @@ function startComputer() {
       if (conn !== c) return;
       lastPing = Date.now();
       if (d.t === 'ping') { if (window.__vl && __vl.mute) return; c.send({ t: 'pong' }); if (!$('stxt').textContent.startsWith('Phone connected')) { status('Phone connected', true); renderPip(); } return; }
-      if (d.t === 'draft') { draft = d.v || ''; if (draft) failNote = ''; }
-      if (d.t === 'send') onWords(d.v);
-      if (d.t === 'clear') { clearBlock('clear'); toast('Cleared from phone'); }
+      // The phone's whole box. Text from before the last copy is old: tell the phone to clear it.
+      if (d.t === 'text') {
+        if (d.n !== round) { c.send({ t: 'cleared', why: d.v ? 'copied' : 'sync', n: round }); return; }
+        block = d.v || ''; live = !!(d.live && block); if (block) failNote = '';
+      }
+      if (d.t === 'clear' && d.n === round) { clearBlock('clear'); toast('Cleared from phone'); }
       if (d.t === 'view' && SIZE[d.v] && d.v !== view) setView(d.v);
       render();
     });
     // The phone went away (you switched apps, or its connection dropped). It reconnects by itself
     // when you come back to it, so keep everything as it is.
-    c.on('close', () => { if (conn !== c) return; draft = ''; away(); });
+    c.on('close', () => { if (conn !== c) return; live = false; away(); });
   });
   const away = () => { status('Phone away — open VoiceLink on your phone (code ' + code + ')'); render(); };
   // The phone stopped saying hello without closing: it's away too.
   setInterval(() => { if (conn && conn.open && Date.now() - lastPing > 15000 && $('stxt').textContent.startsWith('Phone connected')) away(); }, 3000);
 
-  const all = () => (block + (draft ? (block ? ' ' : '') + draft : '')).trim();
+  const all = () => block.trim();
   const dragText = () => all() || copied;
-  const add = v => { block += (block && !/\s$/.test(block) ? ' ' : '') + v; failNote = ''; };
   // Clear everything here, and tell the phone to clear too.
   // why: 'copied' (you clicked to copy), 'pasted' (you dragged it out) or 'clear' (a button).
   const clearBlock = (why = 'clear') => {
-    block = ''; draft = ''; failNote = ''; if (why === 'clear') copied = ''; render();
-    if (conn && conn.open) conn.send({ t: 'cleared', why });
+    block = ''; live = false; failNote = ''; round++; if (why === 'clear') copied = ''; render();
+    if (conn && conn.open) conn.send({ t: 'cleared', why, n: round });
   };
 
   // Browsers only let a page write the clipboard during a click in one of its windows.
@@ -2682,7 +2686,6 @@ function startComputer() {
       copied = text; clearBlock('copied'); toast('Copied — press ' + PK + ', right-click › Paste, or drag it');
     } else { failNote = 'Copy blocked — select the text and press Ctrl+C'; render(); }
   }
-  function onWords(v) { add(v); draft = ''; render(); }
 
   function render() {
     if (document.activeElement !== out) out.value = block;
@@ -2694,7 +2697,7 @@ function startComputer() {
   const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
   // What the floating window (and the phone) should say right now.
   function state() {
-    return failNote ? 'error' : draft ? 'listening' : block ? 'uncopied' : copied ? 'copied' : 'ready';
+    return failNote ? 'error' : live ? 'listening' : block ? 'uncopied' : copied ? 'copied' : 'ready';
   }
   // [long text, short text, colour, the button's words]
   const SAY = {
@@ -2878,8 +2881,8 @@ function startPhone(code) {
       if (conn !== c) return;
       clearTimeout(blockedT); lastPong = Date.now();
       status('Connected', true); send({ t: 'view', v: pview });
-      // Words said while disconnected go now.
-      if (unsent().trim()) autoSend();
+      // The box as it is now (words said while disconnected included).
+      push(false);
       if (first) { first = false; $('msg').focus(); } else toast('Reconnected');
     });
     c.on('data', d => {
@@ -2888,7 +2891,7 @@ function startPhone(code) {
       if (d.t === 'busy') { busy = true; status('Computer already has a phone'); }
       if (d.t === 'new') { ending = true; restart(); }
       if (d.t === 'state') { cstate = d.v; renderReady(); }
-      if (d.t === 'cleared') onCleared(d.why);
+      if (d.t === 'cleared') onCleared(d.why, d.n);
     });
     c.on('close', () => {
       if (conn !== c || ending || busy) return;
@@ -2918,36 +2921,35 @@ function startPhone(code) {
   const open = () => conn && conn.open;
   const send = o => open() && conn.send(o);
   const msg = $('msg');
-  const PAUSE = 1200; // quiet this long (ms) and your words send themselves
+  const PAUSE = 1200; // quiet this long (ms) and the words count as settled (not "Listening…")
 
-  // sentUpTo: only the new part is sent. The text box isn't cleared while you may still be
-  // dictating, because clearing it mid-dictation confuses the phone's keyboard.
-  let sentUpTo = 0, clearLater = false, cstate = '';
-  const unsent = () => msg.value.slice(sentUpTo);
+  // The computer shows exactly what's in this box: every change sends the whole text, so typing,
+  // corrections, and the keyboard fixing its own words all show up there.
+  // round: which dictation this is. The computer starts a new round each time it copies and
+  // ignores text from an older one, so words it already copied can't come back.
+  let round = 0, cstate = '';
+  const push = live => send({ t: 'text', v: msg.value.trim(), live, n: round });
 
-  // The computer cleared (after a paste, or its Clear button): clear here too, ready for the next
-  // dictation. If you're mid-sentence with words not sent yet, wait until they've been sent,
-  // so nothing you're saying is lost.
   // Empty the box for good. The keyboard's voice typing can still be holding the words and put
   // them back, so close the keyboard (ends its typing) and, for a moment, undo anything it puts back.
   let hushUntil = 0;
   function wipe() {
     clearTimeout(pauseT); clearTimeout(draftT);
     hushUntil = Date.now() + 1500;
-    msg.value = ''; sentUpTo = 0; clearLater = false;
+    msg.value = '';
     msg.blur();
-    for (const ms of [50, 300, 800]) setTimeout(() => { if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; } }, ms);
+    for (const ms of [50, 300, 800]) setTimeout(() => { if (Date.now() < hushUntil) msg.value = ''; }, ms);
   }
-  function onCleared(why) {
-    // You clicked to copy on the computer: it took everything, words still arriving included,
-    // so clear it all here, ready for the next dictation.
+  // The computer copied (you clicked it, or dragged the words out) or cleared: clear here too,
+  // ready for the next dictation.
+  function onCleared(why, n) {
+    if (typeof n === 'number') round = n;
     if (why === 'copied' || why === 'pasted') {
       wipe();
       return toast(why === 'copied' ? 'Copied on the computer — ready for the next one' : 'Pasted — ready for the next one');
     }
-    if (unsent().trim()) { clearLater = true; return; }
-    clearTimeout(pauseT); msg.value = ''; sentUpTo = 0; clearLater = false;
-    toast(why === 'pasted' ? 'Pasted — ready for the next one' : why === 'new' ? 'Ready for the next one' : 'Cleared');
+    if (why === 'sync') return; // just catching up on the round number
+    if (msg.value) { wipe(); toast('Cleared'); }
   }
   // The computer's copy status, when there's something to say; otherwise whether it's ready.
   const COPY = {
@@ -2960,22 +2962,14 @@ function startPhone(code) {
     const [cls, txt] = COPY[cstate] || ['info', 'Speak, then click the floating window on the computer to copy.'];
     const r = $('ready'); r.className = 'ready ' + cls; r.textContent = txt;
   }
-  function autoSend() {
-    const v = unsent().trim();
-    if (!v || !open()) return;
-    clearTimeout(draftT); send({ t: 'send', v }); send({ t: 'draft', v: '' });
-    sentUpTo = msg.value.length;
-    if (clearLater) { clearLater = false; msg.value = ''; sentUpTo = 0; }
-  }
   msg.addEventListener('input', () => {
-    if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } // the keyboard putting old words back
-    if (msg.value.length < sentUpTo) sentUpTo = msg.value.length;
-    clearTimeout(draftT); draftT = setTimeout(() => send({ t: 'draft', v: unsent().trim() }), 120);
-    clearTimeout(pauseT); pauseT = setTimeout(autoSend, PAUSE);
+    if (Date.now() < hushUntil) { msg.value = ''; return; } // the keyboard putting old words back
+    clearTimeout(draftT); draftT = setTimeout(() => push(true), 120);
+    clearTimeout(pauseT); pauseT = setTimeout(() => push(false), PAUSE);
   });
-  // Keyboard closed: send what's left right away, but keep your words here. The box only
+  // Keyboard closed: send the box right away, but keep your words here. The box only
   // clears when the computer copies them (or you tap Clear).
-  msg.addEventListener('blur', () => { clearTimeout(pauseT); if (Date.now() < hushUntil) { msg.value = ''; sentUpTo = 0; return; } autoSend(); });
+  msg.addEventListener('blur', () => { clearTimeout(pauseT); if (Date.now() < hushUntil) { msg.value = ''; return; } push(false); });
   // How the computer's floating window looks, picked here so the computer needs no controls.
   let pview = 'mini';
   try { pview = localStorage.getItem('voicelink-pview') || 'mini'; } catch {}
@@ -2996,8 +2990,8 @@ function startPhone(code) {
   $('pnew').onclick = restart;
   $('pclear').onclick = () => {
     clearTimeout(pauseT); clearTimeout(draftT);
-    msg.value = ''; sentUpTo = 0; clearLater = false;
-    send({ t: 'draft', v: '' }); send({ t: 'clear' });
+    msg.value = '';
+    send({ t: 'clear', n: round++ }); // the computer moves on to the next round too
     msg.focus();
   };
   renderReady();
